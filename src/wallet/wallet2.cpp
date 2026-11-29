@@ -4166,7 +4166,7 @@ bool wallet2::load_whitelisted_tokens() const
 //----------------------------------------------------------------------------------------------------
 bool wallet2::load_whitelisted_tokens_if_not_loaded() const
 {
-  if (m_whitelist_updated || !m_whitelisted_assets.empty())
+  if (m_whitelist_updated)
   {
     return true;
   }
