@@ -4152,7 +4152,7 @@ bool wallet2::load_whitelisted_tokens() const
   if (!signature || !verify_assets_whitelist_signature(response->m_body, epee::string_tools::trim(*signature)))
     return false;
 
-  wallet_public::assets_whitelist aw = AUTO_VAL_INIT(aw);
+  wallet_public::assets_whitelist aw{};
   if (!epee::serialization::load_t_from_json(aw, response->m_body))
     return false;
 
