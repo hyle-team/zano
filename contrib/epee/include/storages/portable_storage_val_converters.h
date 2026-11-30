@@ -132,6 +132,8 @@ POP_VS_WARNINGS
       static void convert(const std::string& from, uint64_t& to)
       {
         //attempt to convert string to unsigned int
+        if (from.find_first_not_of("0123456789") != std::string::npos)
+          ASSERT_AND_THROW_WRONG_CONVERSION();
         try
         {
           to = std::stoull(from);
