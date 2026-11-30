@@ -28,6 +28,8 @@
 
 #pragma once
 
+#include <locale>
+#include <boost/algorithm/string/trim.hpp>
 #include "misc_language.h"
 #include "portable_storage_base.h"
 #include "warnings.h"
@@ -132,11 +134,12 @@ POP_VS_WARNINGS
       static void convert(const std::string& from, uint64_t& to)
       {
         //attempt to convert string to unsigned int
-        if (from.find_first_not_of("0123456789") != std::string::npos)
+        const std::string trimmed = boost::trim_copy(from, std::locale::classic());
+        if (trimmed.empty() || trimmed.find_first_not_of("0123456789") != std::string::npos)
           ASSERT_AND_THROW_WRONG_CONVERSION();
         try
         {
-          to = std::stoull(from);
+          to = std::stoull(trimmed);
         }catch(...)
         {
           ASSERT_AND_THROW_WRONG_CONVERSION();
