@@ -470,6 +470,7 @@ bool gw_nonce_chain_switch::generate(std::vector<test_event_entry>& events) cons
 //   2) a pooled tx is replaced by a tx with the same nonce that pays at least the old fee + gw_nonce_fee_window;
 //   3) the block template takes gw txs first, each gw address strictly in the order of nonces starting from N, and takes nothing after a gap;
 //   4) gw txs take no more than 80% of the penalty-free block size, and a block template is never bigger than the penalty-free size;
+//      a tx that doesn't fit is skipped, and the pool doesn't accept a gw tx that is too big for the gw part of a block template;
 //   5) a tx that fails in a block because of its nonce is not blacklisted, and a blacklisted gw tx doesn't keep its nonce in the pool;
 //   6) a tx with a nonce that is already used in the blockchain is removed from the pool.
 //
@@ -625,6 +626,11 @@ bool gw_nonce_playtime_base::push_tx(currency::core& c, const currency::transact
     // a hard failure: the peer that sent such a tx is dropped
     CHECK_AND_ASSERT_MES(tvc.m_verification_failed && !tvc.m_added_to_pool, false, descr << ": tx " << tx_id << " must be rejected by the pool, but it is not");
     CHECK_AND_ASSERT_MES(!is_tx_in_pool(c, tx), false, descr << ": tx " << tx_id << " is rejected, but it is in the pool");
+    break;
+  case tx_declined:
+    // a soft failure: the tx is neither kept nor relayed, the peer that sent it is not dropped
+    CHECK_AND_ASSERT_MES(!tvc.m_verification_failed && !tvc.m_added_to_pool && !tvc.m_should_be_relayed, false, descr << ": tx " << tx_id << " must be declined by the pool, but it is not");
+    CHECK_AND_ASSERT_MES(!is_tx_in_pool(c, tx), false, descr << ": tx " << tx_id << " is declined, but it is in the pool");
     break;
   case tx_already_exists:
     CHECK_AND_ASSERT_MES(tvc.m_already_existed && !tvc.m_verification_failed && !tvc.m_added_to_pool, false, descr << ": tx " << tx_id << " must be reported as an already existing one");
@@ -1003,16 +1009,22 @@ bool gw_nonce_template_size_caps::c1(currency::core& c, size_t ev_index, const s
 {
   // Test idea: size limits of the block template.
   // gw txs may take up to 80% of CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE; all txs together never go beyond the penalty-free size
-  // (tx fees are burned, so a miner gets nothing for a bigger block).
+  // (tx fees are burned, so a miner gets nothing for a bigger block). A tx that doesn't fit is skipped, the txs after it are still considered.
   //
-  // pool: A: a1, a2, a3 (big ones), a4 (small, the biggest fee); B: b1 (big); regular: r1, r2 (medium ones)
-  // block | expected txs      | why
-  // ------+-------------------+----------------------------------------------------------------------------------------------
-  // 1     | a1, b1, a2, r1    | a3 doesn't fit into the gw part, so a4 is not taken either (it follows a3); r1 uses the room
-  //       |                   | that is left for regular txs; r2 doesn't fit into the penalty-free size
-  // 2     | a3, a4, r2        | everything that is left
+  // blocks 1, 2: A: a1, a2, a3 (big ones), a4 (small, the biggest fee); B: b1 (big); regular: r1, r2 (medium ones)
+  // blocks 3, 4: A: a5 (big), a6 (small); B: b2 (big); C: c1 (small); regular: r3, r4 (medium ones), r5 (small); fee per byte: a5 > b2 > c1, r3 > r4 > r5
+  // block 5:     A: a7 (the biggest gw tx the pool accepts)
+  // block | expected txs        | why
+  // ------+---------------------+--------------------------------------------------------------------------------------------
+  // 1     | a1, b1, a2, r1      | a3 doesn't fit into the gw part, so a4 is not taken either (it follows a3); r1 uses the room
+  //       |                     | that is left for regular txs; r2 doesn't fit into the penalty-free size
+  // 2     | a3, a4, r2          | everything that is left
+  // 3     | a5, c1, a6, r3, r5  | b2 doesn't fit into the gw part after a5, r4 doesn't fit into the penalty-free size after r3;
+  //       |                     | the txs that go after them are taken
+  // 4     | b2, r4              | everything that is left
+  // 5     | a7                  | a7 fits into the gw part; the same tx that is one byte bigger is not accepted by the pool
 
-  const size_t gw_a = 0, gw_b = 1;
+  const size_t gw_a = 0, gw_b = 1, gw_c = 2;
   const uint64_t f = TESTS_DEFAULT_FEE;
   const size_t gw_padding = 30000, regular_padding = 20000;
   const size_t gw_txs_size_limit = CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE - CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE / 5;
@@ -1056,6 +1068,72 @@ bool gw_nonce_template_size_caps::c1(currency::core& c, size_t ev_index, const s
   CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_a3, &tx_a4, &tx_r2 }, "block 2"));
   CHECK_AND_ASSERT_TRUE(mine_block(c, { &tx_a3, &tx_a4, &tx_r2 }, "block 2"));
   na += 2;
+  CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), na);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+
+  // blocks 3, 4
+  const size_t gw_padding_2 = 60000, regular_padding_2 = 30000;
+  const uint64_t nc = get_next_nonce(c, gw_c);
+  transaction tx_a5{}, tx_a6{}, tx_b2{}, tx_c1{}, tx_r3{}, tx_r4{}, tx_r5{};
+  CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_a, na,     400 * f, tx_a5, gw_padding_2));
+  CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_a, na + 1,   1 * f, tx_a6));
+  CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_b, nb,     300 * f, tx_b2, gw_padding_2));
+  CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_c, nc,       1 * f, tx_c1));
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_a5, tx_accepted, "a5"));
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_a6, tx_accepted, "a6"));
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_b2, tx_accepted, "b2"));
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_c1, tx_accepted, "c1"));
+  CHECK_AND_ASSERT_TRUE(make_regular_tx(c, *miner_wlt, 60 * f, tx_r3, regular_padding_2));
+  CHECK_AND_ASSERT_TRUE(make_regular_tx(c, *miner_wlt, 40 * f, tx_r4, regular_padding_2));
+  CHECK_AND_ASSERT_TRUE(make_regular_tx(c, *miner_wlt,  1 * f, tx_r5));
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 7);
+
+  // make sure the sizes and the fees of the txs give the intended picture
+  const size_t gw_part_3_size = get_object_blobsize(tx_a5) + get_object_blobsize(tx_c1) + get_object_blobsize(tx_a6);
+  const size_t block_3_size = gw_part_3_size + get_object_blobsize(tx_r3) + get_object_blobsize(tx_r5);
+  CHECK_AND_ASSERT_MES(get_object_blobsize(tx_a5) + get_object_blobsize(tx_b2) > gw_txs_size_limit, false, "b2 must not fit into the gw part after a5");
+  CHECK_AND_ASSERT_MES(gw_part_3_size <= gw_txs_size_limit, false, "a5, c1, a6 must fit into the gw part: " << gw_part_3_size);
+  CHECK_AND_ASSERT_MES(get_tx_fee(tx_b2) * get_object_blobsize(tx_c1) > get_tx_fee(tx_c1) * get_object_blobsize(tx_b2), false, "b2 must pay more per byte than c1");
+  CHECK_AND_ASSERT_MES(block_3_size <= all_txs_size_limit, false, "r3 and r5 must fit into the penalty-free size: " << block_3_size);
+  CHECK_AND_ASSERT_MES(block_3_size - get_object_blobsize(tx_r5) + get_object_blobsize(tx_r4) > all_txs_size_limit, false, "r4 must not fit into the penalty-free size after r3");
+  CHECK_AND_ASSERT_MES(get_tx_fee(tx_r4) * get_object_blobsize(tx_r5) > get_tx_fee(tx_r5) * get_object_blobsize(tx_r4), false, "r4 must pay more per byte than r5");
+
+  CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_a5, &tx_c1, &tx_a6, &tx_r3, &tx_r5 }, "block 3"));
+  CHECK_AND_ASSERT_TRUE(mine_block(c, { &tx_a5, &tx_c1, &tx_a6, &tx_r3, &tx_r5 }, "block 3"));
+  na += 2;
+  CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), na);
+  CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_b), nb);
+  CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_c), nc + 1);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
+
+  CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_b2, &tx_r4 }, "block 4"));
+  CHECK_AND_ASSERT_TRUE(mine_block(c, { &tx_b2, &tx_r4 }, "block 4"));
+  nb += 1;
+  CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_b), nb);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+
+  // block 5
+  auto make_gw_tx_of_size = [&](size_t tx_size, transaction& tx) -> bool
+  {
+    const size_t probe_padding = tx_size / 2;
+    transaction tx_probe{};
+    CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_a, na, f, tx_probe, probe_padding));
+    CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_a, na, f, tx, tx_size - (get_object_blobsize(tx_probe) - probe_padding)));
+    CHECK_AND_ASSERT_EQ(get_object_blobsize(tx), tx_size);
+    return true;
+  };
+
+  const size_t gw_tx_size_max = CURRENCY_MEMPOOL_GW_TX_MAX_BLOB_SIZE;
+  transaction tx_a7{}, tx_a7_bigger{};
+  CHECK_AND_ASSERT_TRUE(make_gw_tx_of_size(gw_tx_size_max, tx_a7));
+  CHECK_AND_ASSERT_TRUE(make_gw_tx_of_size(gw_tx_size_max + 1, tx_a7_bigger));
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_a7_bigger, tx_declined, "a7, one byte bigger"));
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_a7, tx_accepted, "a7"));
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+
+  CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_a7 }, "block 5"));
+  CHECK_AND_ASSERT_TRUE(mine_block(c, { &tx_a7 }, "block 5"));
+  na += 1;
   CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), na);
   CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
 
