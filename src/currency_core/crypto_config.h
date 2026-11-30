@@ -65,3 +65,4 @@ static_assert(crypto::bpp_crypto_trait_ZC_out::c_bpp_values_max == CURRENCY_TX_M
 #define CRYPTO_HDS_WALLET_GENERIC_SIGN_WITH_SPK     "ZANO_HDS_WALLET_GENERIC_SIGN_SP"
 
 #define CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF              "ZANO_HDS_ZC_TX_PUB_KEY_PROOF___"
+#define CRYPTO_HDS_TX_PROOFS_WITNESS                "ZANO_HDS_TX_PROOFS_WITNESS_____"

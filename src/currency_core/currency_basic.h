@@ -50,6 +50,7 @@
 #include "common/boost_chain_to_crypto_serialization.h"
 
 
+
 namespace currency
 {
 
@@ -1206,7 +1207,6 @@ namespace currency
 
   typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth, gateway_address_ownership_proof, zc_gw_balance_proof, zc_tx_pub_key_proof> proof_v;
 
-
   //include backward compatibility defintions
   #include "currency_basic_backward_comp.inl"
 
@@ -1249,6 +1249,8 @@ namespace currency
     std::vector<signature_v> signatures;
     std::vector<proof_v> proofs;
 
+    std::vector<crypto::generic_schnorr_sig_s> proofs_witness;
+
     BEGIN_SERIALIZE_OBJECT()
       CHAIN_BASE(transaction_prefix)
       CHAIN_TRANSITION_VER(TRANSACTION_VERSION_INITAL, transaction_v1)
@@ -1256,6 +1258,9 @@ namespace currency
       FIELD(attachment)
       FIELD(signatures)
       FIELD(proofs)
+      if(version < TRANSACTION_VERSION_POST_HF5 || hardfork_id < ZANO_HARDFORK_08)
+        return true;
+      FIELD(proofs_witness)
     END_SERIALIZE()
 
 

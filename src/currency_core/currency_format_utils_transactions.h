@@ -376,5 +376,8 @@ namespace currency
   transaction transform_str_to_tx(const std::string& tx_str);
   bool check_single_tx_range_proofs(const transaction& tx, const crypto::hash& tx_id);
 
+  bool generate_transacion_proofs_witness(transaction& tx, const tx_generation_context& ctx);
+  bool verify_transacion_proofs_witness(const transaction& tx);
+
 
 } // namespace currency
