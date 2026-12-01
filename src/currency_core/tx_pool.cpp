@@ -352,12 +352,6 @@ namespace currency
         }
       }
 
-      // check tx multisig inputs/output against tx in the pool and in the blockchain
-      if (!check_tx_multisig_ins_and_outs(tx, true))
-      {
-        tvc.m_verification_failed = true;
-        return false;
-      }
       if(!check_hf_booster_entries(tx))
       {
         tvc.m_verification_failed = true;
@@ -414,6 +408,13 @@ namespace currency
           }
         }
       }
+    }
+
+    // check tx multisig inputs/output against tx in the pool and in the blockchain
+    if (!from_core && !kept_by_block && !check_tx_multisig_ins_and_outs(tx, true))
+    {
+      tvc.m_verification_failed = true;
+      return false;
     }
 
     r = do_insert_transaction(tx, id, blob_size, kept_by_block, tx_fee, ch_inp_res ? ctic.max_used_block_id : null_hash, ch_inp_res ? ctic.max_used_block_height : 0, from_core);
