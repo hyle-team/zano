@@ -107,7 +107,7 @@ namespace currency
       //inputs
     DEFINE_TERMS(   one,  one,  one,  one,  one,  one,  one,  one,  one,    input,             txin_gen                            );
     DEFINE_TERMS(   many, many, many, many, many, many, many, many, many,   input,             txin_to_key                         );
-    DEFINE_TERMS(   many, many, many, many, many, many, many, many, many,   input,             txin_multisig                       );
+    DEFINE_TERMS(   many, many, many, many, many, many, many, many, no,     input,             txin_multisig                       );
     DEFINE_TERMS(   no,   no,   no,   no,   many, many, many, many, many,   input,             txin_zc_input                       );
     DEFINE_TERMS(   no,   no,   no,   no,   no,   no,   many, no,   many,   input,             txin_gateway                        );
       //outputs

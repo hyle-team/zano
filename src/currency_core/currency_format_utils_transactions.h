@@ -377,6 +377,7 @@ namespace currency
   bool check_single_tx_range_proofs(const transaction& tx, const crypto::hash& tx_id);
 
   bool generate_transacion_proofs_witness(transaction& tx, const tx_generation_context& ctx);
+  bool generate_transacion_proofs_witness(transaction& tx, const crypto::secret_key& tx_secret_key, const crypto::public_key& tx_public_key = currency::null_pkey);
   bool verify_transacion_proofs_witness(const transaction& tx);
 
 

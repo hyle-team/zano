@@ -1347,7 +1347,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
   r = sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = (gw_addr == m_gw_addr1_view.pub) ? m_gw_addr1_spend.sec : m_gw_addr2_spend.sec;
     return true;
-  }, tx_7);
+  }, tx_7, tx_key);
 
   ADD_CUSTOM_EVENT(events, tx_7);
   MAKE_NEXT_BLOCK_TX1(events, blk_7, blk_6, miner_acc, tx_7);
@@ -1431,7 +1431,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
   r = sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = (gw_addr == m_gw_addr1_view.pub) ? m_gw_addr1_spend.sec : m_gw_addr2_spend.sec;
     return true;
-  }, tx_8);
+  }, tx_8, tx_key);
 
   ADD_CUSTOM_EVENT(events, tx_8);
   MAKE_NEXT_BLOCK_TX1(events, blk_8, blk_7r, miner_acc, tx_8);
@@ -1485,7 +1485,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
   r = sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = (gw_addr == m_gw_addr1_view.pub) ? m_gw_addr1_spend.sec : m_gw_addr2_spend.sec;
     return true;
-  }, tx_9);
+  }, tx_9, tx_key);
 
   ADD_CUSTOM_EVENT(events, tx_9);
   MAKE_NEXT_BLOCK_TX1(events, blk_9, blk_8r, miner_acc, tx_9);
@@ -1772,6 +1772,9 @@ bool hard_fork_6_coinbase_size_rules::generate(std::vector<test_event_entry>& ev
         r = generate_tx_balance_proof(tx_id, ogc, block_reward, miner_tx);
         CHECK_AND_ASSERT_MES(r, false, "generate_tx_balance_proof failed");
       }
+      // the prefix and the proofs have been changed, seal the tx again (HF8+, does nothing for earlier txs)
+      r = generate_transacion_proofs_witness(miner_tx, ogc);
+      CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
     }
 
     int flags = test_generator::bf_miner_tx | test_generator::bf_major_ver | test_generator::bf_minor_ver;
@@ -2376,7 +2379,7 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
     ftp.pevents_dispatcher = &ed_replace_fee_by_standard;
     finalized_tx ft{};
     CHECK_AND_ASSERT_MES(construct_tx(alice_acc.get_keys(), ftp, ft), false, "construct_tx failed");
-    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_spend_sec; return true; }, ft.tx));
+    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_spend_sec; return true; }, ft.tx, ft.one_time_key));
     tx = ft.tx;
     return true;
   };
@@ -2831,7 +2834,7 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   r = sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = gw_addr_spend.sec;
     return true;
-  }, tx_4);
+  }, tx_4, tx_key);
   CHECK_AND_ASSERT_MES(r, false, "sign_gw_inputs_in_tx failed");
 
   ADD_CUSTOM_EVENT(events, tx_4);
@@ -2898,7 +2901,7 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   r = sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = gw_addr_spend.sec;
     return true;
-  }, tx_7);
+  }, tx_7, tx_key);
   CHECK_AND_ASSERT_MES(r, false, "sign_gw_inputs_in_tx failed");
 
   ADD_CUSTOM_EVENT(events, tx_6);
@@ -3082,7 +3085,7 @@ bool hard_fork_8_gw_input_composition::generate(std::vector<test_event_entry>& e
     CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& sec) -> bool {
       sec = gw_addr == gw_2_view.pub ? gw_2_spend.sec : gw_1_spend.sec;
       return true;
-    }, ft.tx));
+    }, ft.tx, ft.one_time_key));
     tx = ft.tx;
     return true;
   };
@@ -3297,7 +3300,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
     ftp.pevents_dispatcher = &ed_replace_fee_by_standard;
     finalized_tx ft{};
     CHECK_AND_ASSERT_MES(construct_tx(miner_acc.get_keys(), ftp, ft), false, "construct_tx failed");
-    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_1_spend.sec; return true; }, ft.tx));
+    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_1_spend.sec; return true; }, ft.tx, ft.one_time_key));
     CHECK_AND_ASSERT_EQ(count_type_in_variant_container<zc_tx_pub_key_proof>(ft.tx.proofs), 1);
     tx = ft.tx;
     tx_secret_key = ft.one_time_key;

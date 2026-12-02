@@ -901,7 +901,8 @@ namespace currency
       CHECK_AND_ASSERT_MES(r, false, "generate_tx_balance_proof failed");
     }
 
-
+    r = generate_transacion_proofs_witness(tx, tx_gen_context);
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
 
     return true;
   }
@@ -2974,12 +2975,6 @@ namespace currency
     tx_generation_context& gen_context = result.ftp.gen_context;
     gen_context.tx_outs_attr           = tx_outs_attr;  // reconsder this -- sowle
 
-    if(!append_mode)
-    {
-    }
-
-
-
     if (!append_mode)
     {
       tx.vin.clear();
@@ -3375,10 +3370,8 @@ namespace currency
       }
     }
 
-    //size_t prefix_size = get_object_blobsize(static_cast<const transaction_prefix&>(tx));
-    //size_t full_blob_size = t_serializable_object_to_blob(tx).size();
-    //size_t estimated_blob_size = get_object_blobsize(tx);
-    //CHECK_AND_ASSERT_MES(full_blob_size == estimated_blob_size, false, "!");
+    r = generate_transacion_proofs_witness(tx, gen_context);
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
 
     return true;
   }

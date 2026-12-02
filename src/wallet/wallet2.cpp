@@ -4457,11 +4457,14 @@ bool wallet2::get_utxo_distribution(std::unordered_map<crypto::public_key, std::
   return false;
 }
 //----------------------------------------------------------------------------------------------------
-void wallet2::submit_externally_signed_asset_tx_impl(const finalized_tx& ft, const transaction& tx, bool unlock_transfers_on_fail, transaction& result_tx, bool& transfers_unlocked)
+void wallet2::submit_externally_signed_asset_tx_impl(const finalized_tx& ft, transaction& tx, bool unlock_transfers_on_fail, transaction& result_tx, bool& transfers_unlocked)
 {
   // foolproof
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(ft.ftp.spend_pub_key == m_account.get_keys().account_address.spend_public_key, "The given tx was created in a different wallet, keys missmatch, tx hash: " << ft.tx_id);
-
+  
+  
+  bool r = generate_transacion_proofs_witness(tx, ft.one_time_key);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "Failed to create witness in submit_externally_signed_asset_tx_impl: " << ft.tx_id);
   try
   {
     send_transaction_to_network(tx);
@@ -5635,6 +5638,9 @@ bool wallet2::prepare_and_sign_pos_block(const mining_context& cxt, uint64_t ful
   r = generate_tx_balance_proof(miner_tx_id, miner_tx_tgc, full_block_reward, b.miner_tx);
   WLT_CHECK_AND_ASSERT_MES(r, false, "generate_tx_balance_proof failed");
 
+  r = generate_transacion_proofs_witness(b.miner_tx, miner_tx_tgc);
+  WLT_CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  
   // the following line are for debugging when necessary -- sowle
   //err = 0;
   //r = crypto::zarcanum_verify_proof(hash_for_zarcanum_sig, cxt.kernel_hash, ring, cxt.last_pow_block_id_hashed, cxt.sk.kimage, cxt.basic_diff, sig, &err);

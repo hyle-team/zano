@@ -1450,6 +1450,11 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gw_nonce_template_size_caps, "8-*");
     GENERATE_AND_PLAY_HF(gw_nonce_reorg_and_pool, "8-*");
 
+    // tx proofs witness (HF8): tx pool, blocks, chain switch, coinbase, activation (played in callbacks)
+    GENERATE_AND_PLAY_HF(tx_proofs_witness_pool_and_blocks, "8-*");
+    GENERATE_AND_PLAY_HF(tx_proofs_witness_coinbase, "8-*");
+    GENERATE_AND_PLAY(tx_proofs_witness_hf8_activation);
+
     GENERATE_AND_PLAY_HF(isolate_auditable_and_proof, "2-*");
     
     GENERATE_AND_PLAY(zarcanum_basic_test);

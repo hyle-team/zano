@@ -1132,6 +1132,14 @@ namespace currency
       return true;
     }
 
+    // re-sealing tx with the provided gateway signature
+    if(!generate_transacion_proofs_witness(tx, req.tx_secret_key))
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Failed to generate transaction proofs witness";
+      return true;
+    }
+
     blobdata signed_tx_blob = t_serializable_object_to_blob(tx);
     if (!gateway_rpc_validation::prevalidate_signed_transaction(tx, signed_tx_blob, tx_id, m_core.get_blockchain_storage(), validation_error))
     {
@@ -1471,6 +1479,13 @@ namespace currency
     gateway_address_ownership_proof gaoop{};
     gaoop.sign = ownership_sig;
     tx.proofs.push_back(gaoop);
+
+    if(!generate_transacion_proofs_witness(tx, req.tx_secret_key))
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Failed to generate transaction proofs witness";
+      return true;
+    }
 
     blobdata signed_tx_blob = t_serializable_object_to_blob(tx);
 

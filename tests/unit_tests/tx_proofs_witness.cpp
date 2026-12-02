@@ -441,6 +441,40 @@ TEST(tx_proofs_witness, generate_replaces_existing_witness)
   ASSERT_TRUE(verify_transacion_proofs_witness(tx));
 }
 
+TEST(tx_proofs_witness, generate_with_tx_secret_key)
+{
+  // the overload for the places that have no tx_generation_context: gateway RPC, externally signed asset operations
+  transaction tx{};
+  tx_generation_context ctx{};
+  make_tx(tx, ctx);
+
+  // the public key is derived from the secret one
+  ASSERT_TRUE(generate_transacion_proofs_witness(tx, ctx.tx_key.sec));
+  ASSERT_EQ(tx.proofs_witness.size(), 1u);
+  ASSERT_TRUE(verify_transacion_proofs_witness(tx));
+
+  // the public key is given by the caller
+  tx.proofs_witness.clear();
+  ASSERT_TRUE(generate_transacion_proofs_witness(tx, ctx.tx_key.sec, ctx.tx_key.pub));
+  ASSERT_EQ(tx.proofs_witness.size(), 1u);
+  ASSERT_TRUE(verify_transacion_proofs_witness(tx));
+
+  // a sealed tx gets one more proof (what the gateway RPC and the wallet do with an external signature) and is sealed again
+  tx.proofs.push_back(zc_balance_proof{});
+  ASSERT_FALSE(verify_transacion_proofs_witness(tx));
+  ASSERT_TRUE(generate_transacion_proofs_witness(tx, ctx.tx_key.sec));
+  ASSERT_EQ(tx.proofs_witness.size(), 1u);
+  ASSERT_TRUE(verify_transacion_proofs_witness(tx));
+
+  // a key that is not the tx secret key seals nothing: the generation succeeds, the verification does not
+  ASSERT_TRUE(generate_transacion_proofs_witness(tx, keypair::generate().sec));
+  ASSERT_FALSE(verify_transacion_proofs_witness(tx));
+
+  // the same for a zero key: this is what the daemon gets from a gateway client that sends no tx_secret_key
+  generate_transacion_proofs_witness(tx, null_skey);
+  ASSERT_FALSE(verify_transacion_proofs_witness(tx));
+}
+
 TEST(tx_proofs_witness, verify_fails_if_sealed_data_is_changed)
 {
   transaction tx{};
@@ -553,23 +587,27 @@ TEST(tx_proofs_witness, witness_is_not_interchangeable_with_other_tx_key_signatu
   }
 }
 
-TEST(tx_proofs_witness, hardfork_id_before_hf8_is_refused)
+TEST(tx_proofs_witness, tx_before_hf8_is_skipped)
 {
+  // a tx made before HF8 has no proofs_witness field: there is nothing to generate and nothing to check,
+  // both functions report success and leave the tx as it is
   transaction tx{};
   tx_generation_context ctx{};
   make_tx(tx, ctx, ZANO_HARDFORK_07);
+  const blobdata blob_before = t_serializable_object_to_blob(tx);
 
-  ASSERT_FALSE(generate_transacion_proofs_witness(tx, ctx));
+  ASSERT_TRUE(generate_transacion_proofs_witness(tx, ctx));
   ASSERT_TRUE(tx.proofs_witness.empty());
-  ASSERT_FALSE(verify_transacion_proofs_witness(tx));
+  ASSERT_EQ(t_serializable_object_to_blob(tx), blob_before);
+  ASSERT_TRUE(verify_transacion_proofs_witness(tx));
 
-  // a witness that is valid for the same tx with hardfork_id 8 does not help
+  // the same tx with hardfork_id 8 is not skipped: it is invalid until it gets a witness
   transaction tx_hf8 = tx;
   tx_hf8.hardfork_id = ZANO_HARDFORK_08;
+  ASSERT_FALSE(verify_transacion_proofs_witness(tx_hf8));
   ASSERT_TRUE(generate_transacion_proofs_witness(tx_hf8, ctx));
+  ASSERT_EQ(tx_hf8.proofs_witness.size(), 1u);
   ASSERT_TRUE(verify_transacion_proofs_witness(tx_hf8));
-  tx.proofs_witness = tx_hf8.proofs_witness;
-  ASSERT_FALSE(verify_transacion_proofs_witness(tx));
 }
 
 TEST(tx_proofs_witness, verify_fails_for_tx_pub_key_of_small_order)

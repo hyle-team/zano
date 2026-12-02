@@ -1127,10 +1127,15 @@ namespace currency
   //---------------------------------------------------------------------------------
   bool generate_transacion_proofs_witness(transaction& tx, const tx_generation_context& ctx)
   {
-    if (tx.hardfork_id < ZANO_HARDFORK_08)
+    return generate_transacion_proofs_witness(tx, ctx.tx_key.sec, ctx.tx_key.pub);
+  }
+  //---------------------------------------------------------------------------------
+  bool generate_transacion_proofs_witness(transaction& tx, const crypto::secret_key& tx_secret_key, const crypto::public_key& tx_public_key)
+  {
+    if(tx.hardfork_id < ZANO_HARDFORK_08)
     {
-      LOG_ERROR("[generate_transacion_proofs_witness]: wrong hardfork version");
-      return false;
+      // skip earlier transactions, as they don't have proofs_witness field
+      return true;
     }
 
     crypto::hash h { };
@@ -1140,8 +1145,18 @@ namespace currency
       return false;
     }
 
+    crypto::public_key tx_public_key_local = tx_public_key;
+    if(tx_public_key_local == currency::null_pkey)
+    {
+      if(!crypto::secret_key_to_public_key(tx_secret_key, tx_public_key_local))
+      {
+        LOG_ERROR("Failed to get call secret_key_to_public_key witness");
+        return false;
+      }
+    }
+
     tx.proofs_witness.resize(1);
-    if(!crypto::generate_schnorr_sig(h, ctx.tx_pub_key_p, ctx.tx_key.sec, tx.proofs_witness.back()))
+    if(!crypto::generate_schnorr_sig(h, tx_public_key_local, tx_secret_key, tx.proofs_witness.back()))
     {
       LOG_ERROR("Failed to generate schnorr signature for proofs witness");
       return false;
@@ -1154,8 +1169,8 @@ namespace currency
   {
     if(tx.hardfork_id < ZANO_HARDFORK_08)
     {
-      LOG_ERROR("[verify_transacion_proofs_witness]: wrong hardfork version");
-      return false;
+      // skip earlier transactions, as they don't have proofs_witness field
+      return true;
     }
     crypto::hash h { };
     if(!get_transaction_full_hash_without_witness(tx, h))

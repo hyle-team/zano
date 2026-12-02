@@ -946,8 +946,10 @@ bool blockchain_storage::prune_ring_signatures_and_attachments(uint64_t height, 
       "is mot equal to height = " << height << " in blockchain index, for block on height = " << height);
     
     transaction_chain_entry lolcal_chain_entry = *it;
-    signatures_pruned = lolcal_chain_entry.tx.signatures.size();
+    signatures_pruned = lolcal_chain_entry.tx.signatures.size() + lolcal_chain_entry.tx.proofs_witness.size();
     lolcal_chain_entry.tx.signatures.clear();
+    lolcal_chain_entry.tx.proofs_witness.clear();
+
         
     attachments_pruned += lolcal_chain_entry.tx.attachment.size();
     lolcal_chain_entry.tx.attachment.clear();
@@ -1967,6 +1969,12 @@ bool blockchain_storage::validate_miner_transaction(const transaction& miner_tx,
   if (!check_tx_balance(miner_tx, tx_id_for_post_hf4_era, block_reward))
   {
     LOG_ERROR("coinbase transaction balance check failed. Block reward is " << print_money_brief(block_reward) << " (" << print_money(block_reward_without_fee) << "+" << print_money(fee) << "), tx:");
+    LOG_PRINT_L0(currency::obj_to_json_str(miner_tx));
+    return false;
+  }
+  if(!verify_transacion_proofs_witness(miner_tx))
+  {
+    LOG_ERROR("coinbase transaction witness check failed. tx:");
     LOG_PRINT_L0(currency::obj_to_json_str(miner_tx));
     return false;
   }
@@ -8660,6 +8668,9 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
 
       CHECK_AND_ASSERT_MES_CUSTOM(check_tx_balance(tx, tx_id), false, cleanup(),
         "block " << id << ", tx " << tx_id << ": check_tx_balance failed");
+
+      CHECK_AND_ASSERT_MES_CUSTOM(verify_transacion_proofs_witness(tx), false, cleanup(),
+        "block " << id << ", tx " << tx_id << ": witness proof is invalid");
 
       CHECK_AND_ASSERT_MES_CUSTOM(verify_asset_surjection_proof(tx, tx_id), false, cleanup(),
         "block " << id << ", tx " << tx_id << ": verify_asset_surjection_proof failed");

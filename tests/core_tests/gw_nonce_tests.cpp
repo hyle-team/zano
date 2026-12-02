@@ -60,7 +60,7 @@ namespace
     r = sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& gw_spend_secret) -> bool {
       gw_spend_secret = gw_spend.sec;
       return true;
-    }, tx);
+    }, tx, tx_key);
     CHECK_AND_ASSERT_MES(r, false, "sign_gw_inputs_in_tx failed");
     return true;
   }
@@ -514,7 +514,7 @@ namespace
     r = sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& gw_spend_secret) -> bool {
       gw_spend_secret = gw_spend.sec;
       return true;
-    }, tx);
+    }, tx, tx_key);
     CHECK_AND_ASSERT_MES(r, false, "sign_gw_inputs_in_tx failed");
     return true;
   }

@@ -166,6 +166,10 @@ inline bool mine_next_pow_block_in_playtime_with_given_txs(const currency::accou
         CHECK_AND_ASSERT_MES(ok, false, "generate_tx_balance_proof_hf6 failed for alt-chain coinbase");
       }
     }
+
+    // the coinbase prefix (and maybe its proofs) has been changed, so the tx must be sealed again (HF8+, does nothing for earlier txs)
+    r = currency::generate_transacion_proofs_witness(b.miner_tx, cbtr.miner_tx_tgc);
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed for alt-chain coinbase");
   }
   else
   {
@@ -529,8 +533,9 @@ bool invoke_text_json_for_core(currency::core& c, const std::string& method_name
 //---------------------------------------------------------------
 
 // callback: bool cb(const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -- should populate gw_spend_secret; returns true to actually sign with generic_schnorr_sig, false to skip
+// tx_secret_key: signatures are covered by the tx proofs witness, so the tx is sealed again after the signing (HF8+, does nothing for earlier txs)
 template<typename callback_t>
-bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::transaction& tx)
+bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::transaction& tx, const crypto::secret_key& tx_secret_key)
 {
   crypto::hash tx_id_for_signing = get_transaction_hash(tx);
   for(size_t i = 0; i < tx.signatures.size(); ++i)
@@ -553,6 +558,7 @@ bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::
       CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig<crypto::gt_G>(hash_to_sign, ss * crypto::c_point_G, ss, gss));
     }
   }
+  CHECK_AND_ASSERT_MES(currency::generate_transacion_proofs_witness(tx, tx_secret_key), false, "generate_transacion_proofs_witness failed");
   return true;
 }
 

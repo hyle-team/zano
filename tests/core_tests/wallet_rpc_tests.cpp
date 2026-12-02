@@ -2313,6 +2313,27 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   gw_sign_transfer_req.opt_custom_schnorr_signature = sig;
   gw_sign_transfer_req.tx_blob = gw_create_transfer_resp.tx_blob;
   gw_sign_transfer_req.tx_id = gw_create_transfer_resp.tx_id;
+  gw_sign_transfer_req.tx_secret_key = gw_create_transfer_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
+
+  if (c.get_blockchain_storage().is_hardfork_active(ZANO_HARDFORK_08))
+  {
+    // HF8+: the signature is covered by the tx proofs witness, so without the right tx secret key the daemon cannot give a valid signed tx back
+    currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request bad_key_req = gw_sign_transfer_req;
+    currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response bad_key_resp = {};
+    bad_key_req.tx_secret_key = currency::null_skey;
+    r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_sign_transfer", bad_key_req, bad_key_resp);
+    CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer (no tx secret key) RPC call failed");
+    CHECK_AND_ASSERT_EQ(bad_key_resp.status, API_RETURN_CODE_BAD_ARG);
+    CHECK_AND_ASSERT_MES(bad_key_resp.signed_tx_blob.empty(), false, "gateway_sign_transfer (no tx secret key) returned a tx");
+
+    bad_key_req.tx_secret_key = currency::keypair::generate().sec;
+    bad_key_resp = {};
+    r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_sign_transfer", bad_key_req, bad_key_resp);
+    CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer (wrong tx secret key) RPC call failed");
+    CHECK_AND_ASSERT_EQ(bad_key_resp.status, API_RETURN_CODE_BAD_ARG);
+    CHECK_AND_ASSERT_MES(bad_key_resp.signed_tx_blob.empty(), false, "gateway_sign_transfer (wrong tx secret key) returned a tx");
+  }
+
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", gw_sign_transfer_req, gw_sign_transfer_resp);
   CHECK_AND_ASSERT_MES(r, false, "failed to call");
 
@@ -2566,6 +2587,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   eth_sign_req.opt_ecdsa_signature = eth_sig;
   eth_sign_req.tx_blob = eth_gw_create_resp.tx_blob;
   eth_sign_req.tx_id = eth_gw_create_resp.tx_id;
+  eth_sign_req.tx_secret_key = eth_gw_create_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
 
   crypto::eth_secret_key wrong_eth_owner_sec_key{};
   crypto::eth_public_key wrong_eth_owner_pub_key{};
@@ -2684,6 +2706,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   eddsa_sign_req.opt_eddsa_signature = eddsa_sig;
   eddsa_sign_req.tx_blob = eddsa_gw_create_resp.tx_blob;
   eddsa_sign_req.tx_id = eddsa_gw_create_resp.tx_id;
+  eddsa_sign_req.tx_secret_key = eddsa_gw_create_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
 
   crypto::eddsa_seed wrong_eddsa_seed{};
   CHECK_AND_ASSERT_TRUE(crypto::eddsa_generate_random_seed(wrong_eddsa_seed));
@@ -3243,6 +3266,7 @@ bool wallet_rpc_gateway_service_entries::c1(currency::core& c, size_t ev_index, 
   sign_req.opt_ecdsa_signature = eth_sig;
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
+  sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
 
   currency::transaction tampered_attachment_tx{};
   r = t_unserializable_object_from_blob(tampered_attachment_tx, ct_resp.tx_blob);
@@ -3414,6 +3438,7 @@ bool wallet_rpc_gateway_history_after_outgoing::c1(currency::core& c, size_t /*e
   sign_req.opt_ecdsa_signature = eth_sig;
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
+  sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", sign_req, sign_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer failed");
 
@@ -3557,6 +3582,7 @@ bool wallet_rpc_gateway_reorg_spend::c1(currency::core& c, size_t ev_index, cons
   sign_req.opt_ecdsa_signature = eth_sig;
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
+  sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", sign_req, sign_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer failed");
 
@@ -3843,6 +3869,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
     st_req.opt_custom_schnorr_signature = sig;
     st_req.tx_blob = ct_resp.tx_blob;
     st_req.tx_id = ct_resp.tx_id;
+    st_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
     ok = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", st_req, st_resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_sign_transfer failed");
 
@@ -3875,6 +3902,20 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
     so_req.opt_ownership_custom_schnorr_signature = ownership_sig;
     so_req.tx_blob = oc_resp.tx_blob;
     so_req.tx_id = oc_resp.tx_id;
+    so_req.tx_secret_key = oc_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
+
+    if (c.get_blockchain_storage().is_hardfork_active(ZANO_HARDFORK_08))
+    {
+      // HF8+: the signatures and the ownership proof are covered by the tx proofs witness, the daemon needs the tx secret key to seal the tx again
+      currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request no_key_req = so_req;
+      currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response no_key_resp = {};
+      no_key_req.tx_secret_key = currency::null_skey;
+      const size_t pool_size_before_no_key = c.get_pool_transactions_count();
+      ok = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_submit_owner_change", no_key_req, no_key_resp);
+      CHECK_AND_ASSERT_MES(ok, false, "gateway_submit_owner_change (no tx secret key) RPC call failed");
+      CHECK_AND_ASSERT_EQ(no_key_resp.status, API_RETURN_CODE_BAD_ARG);
+      CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), pool_size_before_no_key);
+    }
 
     crypto::generic_schnorr_sig_s wrong_transfer_sig{};
     ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_transfer, new_owner_sec, wrong_transfer_sig);
@@ -4231,6 +4272,10 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
     currency::gateway_address_ownership_proof gaoop{};
     gaoop.sign = ownership_sig;
     out_tx.proofs.push_back(gaoop);
+
+    // the tx has been changed after the daemon sealed it (extra, signatures, proofs), so it is sealed again (HF8+, does nothing for earlier txs)
+    ok = currency::generate_transacion_proofs_witness(out_tx, oc_resp.tx_secret_key);
+    CHECK_AND_ASSERT_MES(ok, false, "generate_transacion_proofs_witness failed");
     return true;
   };
 
@@ -4438,6 +4483,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
   st_req.opt_custom_schnorr_signature = ct_sig;
   st_req.tx_blob = ct_resp.tx_blob;
   st_req.tx_id   = ct_resp.tx_id;
+  st_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", st_req, st_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer failed");
 
@@ -4499,6 +4545,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
   so_req.opt_ownership_custom_schnorr_signature = oc_ownership_sig;
   so_req.tx_blob = oc_resp.tx_blob;
   so_req.tx_id   = oc_resp.tx_id;
+  so_req.tx_secret_key = oc_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_submit_owner_change", so_req, so_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_submit_owner_change failed");
 
