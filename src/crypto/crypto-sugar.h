@@ -1,5 +1,5 @@
-// Copyright (c) 2020-2024 Zano Project
-// Copyright (c) 2020-2024 sowle (val@zano.org, crypto.sowle@gmail.com)
+// Copyright (c) 2020-2026 Zano Project
+// Copyright (c) 2020-2026 sowle (val@zano.org, crypto.sowle@gmail.com)
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 //
@@ -9,6 +9,7 @@
 #include <boost/multiprecision/cpp_int.hpp>
 #include "crypto.h"
 #include "eth_signature.h"
+#include "eddsa_signature.h"
 
 namespace crypto
 {
@@ -1476,6 +1477,33 @@ namespace crypto
     p.modify_mul8();
     result = p.to_public_key();
     return true;
+  }
+
+  // checks ed25519/EdDSA or secp256k1 public key for being valid and nonzero. ed25519/EdDSA keys are also checked for 7 nonzero small-order points
+  template<typename T>
+  inline bool is_pub_key_valid_nonzero(const T& pk);
+
+  template<>
+  inline bool is_pub_key_valid_nonzero(const public_key& pk)
+  {
+    point_t p{};
+    if (!p.from_public_key(pk))
+      return false;
+    p.modify_mul8();
+    return !p.is_zero();
+  }
+
+  template<>
+  inline bool is_pub_key_valid_nonzero(const eddsa_public_key& pk)
+  {
+    static_assert(sizeof(eddsa_public_key) == sizeof(public_key), "size mismatch");
+    return is_pub_key_valid_nonzero(reinterpret_cast<const public_key&>(pk));
+  }
+
+  template<>
+  inline bool is_pub_key_valid_nonzero(const eth_public_key& pk)
+  {
+    return is_eth_pub_key_valid_nonzero(pk);
   }
 
 } // namespace crypto
