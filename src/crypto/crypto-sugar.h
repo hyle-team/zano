@@ -1480,6 +1480,7 @@ namespace crypto
   }
 
   // checks ed25519/EdDSA or secp256k1 public key for being valid and nonzero. ed25519/EdDSA keys are also checked for 7 nonzero small-order points
+  // Note: ed25519/EdDSA aren't checked for main subgroup membership, so you need to check it manually when needed
   template<typename T>
   inline bool is_pub_key_valid_nonzero(const T& pk);
 
