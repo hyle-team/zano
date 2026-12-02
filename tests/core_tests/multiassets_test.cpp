@@ -20,6 +20,20 @@ using namespace currency;
 #define  AMOUNT_TO_TRANSFER_MULTIASSETS_BASIC (TESTS_DEFAULT_FEE)
 #define  AMOUNT_ASSETS_TO_TRANSFER_MULTIASSETS_BASIC  500000000000000000
 
+template<typename F>
+static bool rejects_invalid_asset_owner(const F& action)
+{
+  try
+  {
+    action();
+  }
+  catch (const tools::error::wallet_common_error& e)
+  {
+    return std::string(e.what()).find("Invalid asset owner public key") != std::string::npos;
+  }
+  return false;
+}
+
 uint64_t multiassets_basic_test::ts_starter = 0;
 multiassets_basic_test::multiassets_basic_test()
 {
@@ -80,6 +94,11 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
 
   currency::transaction tx = AUTO_VAL_INIT(tx);
   crypto::public_key asset_id = currency::null_pkey;
+  const auto off_curve_owner = crypto::parse_tpod_from_hex_string<crypto::public_key>("02b056c3eba674f2dcd0e3b7679d1ba29e7745a41b84a0d731cdfd6805539bda");
+  asset_descriptor_base invalid_adb = adb;
+  invalid_adb.owner = off_curve_owner;
+  CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->deploy_new_asset(invalid_adb, destinations, tx, asset_id); }),
+    false, "Asset deployment accepted an invalid native owner key");
   miner_wlt->deploy_new_asset(adb, destinations, tx, asset_id);
   LOG_PRINT_L0("Deployed new asset: " << asset_id << ", tx_id: " << currency::get_transaction_hash(tx));
 
@@ -131,8 +150,20 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
   */
   r = c.get_blockchain_storage().get_asset_info(asset_id, asset_info);
   CHECK_AND_ASSERT_MES(r, false, "Failed to get_asset_info");
+  CHECK_AND_ASSERT_EQ(asset_info.owner, miner_wlt->get_account().get_public_address().spend_public_key);
 
   CHECK_AND_ASSERT_MES(asset_info.current_supply == AMOUNT_ASSETS_TO_TRANSFER_MULTIASSETS_BASIC*2, false, "Failed to find needed asset in result balances");
+
+  const crypto::public_key identity_owner = crypto::c_point_0.to_public_key();
+  for (const crypto::public_key& owner : {null_pkey, identity_owner})
+  {
+    invalid_adb = asset_info;
+    invalid_adb.owner = owner;
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->update_asset(asset_id, invalid_adb, tx); }),
+      false, "Asset update accepted an invalid native owner key: " << owner);
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->transfer_asset_ownership(asset_id, owner, tx); }),
+      false, "Asset ownership transfer accepted an invalid native owner key: " << owner);
+  }
 
   //test update function
   asset_info.meta_info = "{\"some\": \"info\"}";
@@ -1574,6 +1605,20 @@ bool eth_signed_asset_basics::c1(currency::core& c, size_t ev_index, const std::
   std::vector<tx_destination_entry> destinations{tx_destination_entry{initial_emit_amount, m_accounts[ALICE_ACC_IDX].get_public_address(), null_pkey}};
   finalized_tx ft{};
   crypto::public_key asset_id = currency::null_pkey;
+  crypto::eth_public_key malformed_eth_owner = eth_pk;
+  malformed_eth_owner.data[0] = 0;
+  const crypto::eth_public_key invalid_eth_owners[] = {crypto::eth_public_key{}, malformed_eth_owner};
+  asset_descriptor_base invalid_adb = adb;
+  for (const crypto::eth_public_key& owner : invalid_eth_owners)
+  {
+    invalid_adb.owner_eth_pub_key = owner;
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->deploy_new_asset(invalid_adb, destinations, ft, asset_id); }),
+      false, "Asset deployment accepted an invalid ETH owner key: " << owner);
+  }
+  invalid_adb = adb;
+  invalid_adb.owner = miner_wlt->get_account().get_public_address().spend_public_key;
+  CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->deploy_new_asset(invalid_adb, destinations, ft, asset_id); }),
+    false, "Asset deployment accepted both native and ETH owner keys");
   miner_wlt->deploy_new_asset(adb, destinations, ft, asset_id);
 
   LOG_PRINT_L0("Deployed new asset: " << asset_id << ", tx_id: " << ft.tx_id);
@@ -1653,6 +1698,19 @@ bool eth_signed_asset_basics::c1(currency::core& c, size_t ev_index, const std::
   // make sure the current supply of the asset did change accordingly
   CHECK_AND_ASSERT_EQ(adb_recent.current_supply, total_amount_expected);
 
+  invalid_adb = adb_recent;
+  for (const crypto::eth_public_key& owner : invalid_eth_owners)
+  {
+    invalid_adb.owner_eth_pub_key = owner;
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->update_asset(asset_id, invalid_adb, ft); }),
+      false, "Asset update accepted an invalid ETH owner key: " << owner);
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->transfer_asset_ownership(asset_id, owner, ft); }),
+      false, "Asset ownership transfer accepted an invalid ETH owner key: " << owner);
+  }
+  invalid_adb = adb_recent;
+  invalid_adb.owner = miner_wlt->get_account().get_public_address().spend_public_key;
+  CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->update_asset(asset_id, invalid_adb, ft); }),
+    false, "Asset update accepted both native and ETH owner keys");
 
   //
   // ownership transfer (to another ETH key)
