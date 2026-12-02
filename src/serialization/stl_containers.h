@@ -56,12 +56,12 @@ bool do_serialize(Archive& ar, std::vector<T> &v)
     return false;
   }
 
-  if (sizeof(T) * cnt < SANITY_CHECK_MAX_RESERVATION_RAM)
-  {
-    v.reserve(cnt);
+  if (cnt > SANITY_CHECK_MAX_RESERVATION_RAM / sizeof(T)) {
+    ar.stream().setstate(std::ios::failbit);
+    return false;
   }
 
-
+  v.reserve(cnt);
 
   for (size_t i = 0; i < cnt; i++) {
     if (i > 0)
