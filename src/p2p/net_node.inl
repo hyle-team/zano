@@ -1490,7 +1490,7 @@ namespace nodetool
       peerid_type pr_ = pr;
       auto cb_ = cb;*/
       bool inv_call_res = net_utils::async_invoke_remote_command2<COMMAND_PING::response>(ping_context.m_connection_id, COMMAND_PING::ID, req, m_net_server.get_config_object(),
-        [this, cb, ip, port, pr, ping_context, reservation](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
+        [=, reservation = reservation](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
       {
         if(code <= 0)
         {
