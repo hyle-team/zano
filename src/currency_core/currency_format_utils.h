@@ -552,7 +552,7 @@ namespace currency
   // the part of a block (bytes) that a block template leaves for the miner tx
   inline size_t get_coinbase_blob_reserved_size(bool hf6_active)
   {
-    return hf6_active ? CURRENCY_COINBASE_BLOB_RESERVED_SIZE_HF6 : CURRENCY_COINBASE_BLOB_RESERVED_SIZE;
+    return hf6_active ? 0 : CURRENCY_COINBASE_BLOB_RESERVED_SIZE;
   }
   // the biggest size of a tx (bytes) that tx pool accepts: such a tx fits an empty block template without leaving the full reward zone;
   // it's a soft rule of tx_memory_pool::add_tx() that wallets follow, the consensus limit is still CURRENCY_MAX_TRANSACTION_BLOB_SIZE

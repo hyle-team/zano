@@ -224,6 +224,14 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define WALLET_PASSWORD_MIN_LENGTH                      8
 #define WALLET_PASSWORD_MAX_LENGTH                      256
 
+#ifndef TESTNET
+  #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist.json"
+  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "" // TODO: SET THIS
+#else
+  #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist_testnet.json"
+  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "a00368850f5d0e1ec84f54120eca1fc63e2b2fb9c7bd89e242e499c6fbdd6fb1"
+#endif
+
 #define OFFER_MAXIMUM_LIFE_TIME                         (60*60*24*30)  // 30 days
 
 #define GUI_BLOCKS_DISPLAY_COUNT                        40
@@ -401,12 +409,3 @@ static_assert(PREMINE_AMOUNT / WALLET_MAX_ALLOWED_OUTPUT_AMOUNT < CURRENCY_MINER
 static_assert(WALLET_KDF_ROMIX_N_LOG2 <= WALLET_KDF_ROMIX_N_LOG2_MAX, "Default wallet KDF cost must fit the wallet-file load policy");
 
 #define CURRENCY_RELAY_TXS_MAX_COUNT                    5
-
-#ifndef TESTNET
-  #define WALLET_ASSETS_WHITELIST_URL                     "https://api.zano.org/assets_whitelist.json"
-#else
-  #define WALLET_ASSETS_WHITELIST_URL                     "https://api.zano.org/assets_whitelist_testnet.json"
-#endif
-
-
-#define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY   "" //TODO@#@
