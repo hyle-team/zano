@@ -64,14 +64,14 @@ namespace
   }
 
   // creates EC_KEY from raw 33-byte compressed public key
-  EC_KEY* create_ec_key_from_compressed_public_key(const unsigned char* compressed_pub_key)
+  EC_KEY* create_ec_key_from_compressed_public_key(const crypto::eth_public_key& pub_key)
   {
     EC_KEY* key = EC_KEY_new_by_curve_name(NID_secp256k1);
     if (!key)
       return nullptr;
 
     EC_POINT* pub_point = EC_POINT_new(EC_KEY_get0_group(key));
-    if (!pub_point || !EC_POINT_oct2point(EC_KEY_get0_group(key), pub_point, compressed_pub_key, 33, nullptr))
+    if (!pub_point || !EC_POINT_oct2point(EC_KEY_get0_group(key), pub_point, pub_key.data, 33, nullptr))
     {
       EC_POINT_free(pub_point);
       EC_KEY_free(key);
@@ -276,7 +276,7 @@ namespace crypto
     try
     {
 #ifdef USE_OPEN_SSL_FOR_ECDSA
-      EC_KEY* ec_key = create_ec_key_from_compressed_public_key(pub_key.data);
+      EC_KEY* ec_key = create_ec_key_from_compressed_public_key(pub_key);
       if (!ec_key)
         return false;
 
@@ -322,6 +322,39 @@ namespace crypto
       if (!secp256k1_ecdsa_verify(secp256k1_context_static, &secp256k1_ecdsa_sig, (const unsigned char*)m.data, &uncompressed_pub_key))
         return false;
 
+      return true;
+#endif
+    }
+    catch(...)
+    {
+      return false;
+    }
+  }
+
+  bool is_eth_pub_key_valid_nonzero(const eth_public_key& pub_key) noexcept
+  {
+    try
+    {
+#ifdef USE_OPEN_SSL_FOR_ECDSA
+      EC_KEY* ec_key = create_ec_key_from_compressed_public_key(pub_key);
+      if (!ec_key)
+        return false;
+
+      auto slh_0 = epee::misc_utils::create_scope_leave_handler([&](){ EC_KEY_free(ec_key); });
+
+      const EC_GROUP* group = EC_KEY_get0_group(ec_key);
+      const EC_POINT* point = EC_KEY_get0_public_key(ec_key);
+      if (!group || !point)
+        return false;
+
+      if (EC_POINT_is_at_infinity(group, point))
+        return false;
+
+      return true;
+#else
+      secp256k1_pubkey uncompressed_pub_key{};
+      if (!secp256k1_ec_pubkey_parse(secp256k1_context_static, &uncompressed_pub_key, pub_key.data, sizeof pub_key))
+        return false;
       return true;
 #endif
     }

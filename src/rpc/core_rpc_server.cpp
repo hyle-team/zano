@@ -797,6 +797,20 @@ namespace currency
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
+  uint64_t core_rpc_server::get_next_nonce_for_tx(const currency::gateway_address_id_type& origin_addr, uint64_t nonce)
+  {
+    if(!nonce)
+    {
+      // let's figure out next available nonce
+      nonce = m_core.get_tx_pool().get_next_available_nonce_for_gw(origin_addr);
+      if(!nonce)
+      {
+        nonce = m_core.get_blockchain_storage().get_gw_next_nonce(origin_addr);
+      }
+    }
+    return nonce;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
   bool core_rpc_server::on_gateway_create_transfer(const COMMAND_RPC_GATEWAY_CREATE_TRANSFER::request& req, COMMAND_RPC_GATEWAY_CREATE_TRANSFER::response& res, connection_context& cntx)
   {
     CHECK_CORE_READY();
@@ -877,6 +891,7 @@ namespace currency
       return true;
     }
 
+    uint64_t nonce_local = get_next_nonce_for_tx(req.origin_gateway_id, req.nonce);
 
     for (const auto& [asset_id, amount] : total_coins_needed)
     {
@@ -884,6 +899,7 @@ namespace currency
       source.asset_id = asset_id;
       source.amount = amount;
       source.gateway_origin = req.origin_gateway_id;
+      source.nonce = nonce_local;
       ftp.sources.push_back(source);
     }
 
@@ -1216,6 +1232,7 @@ namespace currency
     source.asset_id = currency::native_coin_asset_id;
     source.amount = fee;
     source.gateway_origin = req.address_id;
+    source.nonce = get_next_nonce_for_tx(req.address_id, req.nonce);
     ftp.sources.push_back(source);
 
     ftp.crypt_address.view_public_key = req.address_id;
@@ -1727,13 +1744,21 @@ namespace currency
   {
     CHECK_CORE_READY();
     CHECK_RPC_LIMITS(req.count, RPC_LIMIT_COMMAND_RPC_GET_ASSETS_LIST);
-
-    if (!m_core.get_blockchain_storage().get_assets(req.offset, req.count, res.assets))
+    if (req.count == 0 || (req.after_asset_id && req.offset != 0))
     {
-      res.status = API_RETURN_CODE_NOT_FOUND;
+      res.status = API_RETURN_CODE_BAD_ARG;
       return true;
     }
-    res.status = API_RETURN_CODE_OK;
+
+    const crypto::public_key* after = req.after_asset_id ? &(*req.after_asset_id) : nullptr;
+
+    if (!m_core.get_blockchain_storage().get_assets(req.offset, req.count, after, res.assets))
+    {
+      res.assets.clear();
+      res.status = API_RETURN_CODE_INTERNAL_ERROR;
+      return true;
+    }
+    res.status = res.assets.empty() ? API_RETURN_CODE_NOT_FOUND : API_RETURN_CODE_OK;
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------

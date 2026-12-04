@@ -5,6 +5,7 @@
 #pragma once
 #include "crypto/range_proofs.h"
 #include "currency_config.h"
+#include "crypto_hds_formation_ver.h"
 
 static_assert(crypto::bpp_crypto_trait_ZC_out::c_bpp_values_max == CURRENCY_TX_MAX_ALLOWED_OUTS, "max BPP aggregation values count and max allowed tx outs missmatch");
 
@@ -50,9 +51,9 @@ static_assert(crypto::bpp_crypto_trait_ZC_out::c_bpp_values_max == CURRENCY_TX_M
 #define CRYPTO_HDS_CHACHA_TX_PI_ISOLATE_AUDITABLE   "ZANO_HDS_CHACHA_TX_PI_ISLT_AUDT"
 #define CRYPTO_HDS_CHACHA_TX_PAYLOAD_SENDER_DER     "ZANO_HDS_CHACHA_TX_PI_SENDR_DER"
 
-#define CRYPTO_HDS_GW_OUT_AMOUNT_MASK               "ZANO_HDS_GW_OUT_AMOUNT_MASK____"
-#define CRYPTO_HDS_GW_INPUT_SIGNATURE               "ZANO_HDS_GW_INPUT_SIGNATURE____"
-#define CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE        "ZANO_HDS_GW_CHANGE_OWNER_SIG___"
+#define CRYPTO_HDS_GW_OUT_AMOUNT_MASK               "ZANO_HDS_GW_OUT_AMOUNT_MASK" CRYPTO_HDS_FORMATION_VER_4
+#define CRYPTO_HDS_GW_INPUT_SIGNATURE               "ZANO_HDS_GW_INPUT_SIGNATURE" CRYPTO_HDS_FORMATION_VER_4
+#define CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE        "ZANO_HDS_GW_CHANGE_OWNR_SIG" CRYPTO_HDS_FORMATION_VER_4
 
 #define CRYPTO_HDS_CHACHA_WALLET_HEADER             "ZANO_HDS_CHACHA_WALLET_HEADER__"
 #define CRYPTO_HDS_CHACHA_WALLET_BODY               "ZANO_HDS_CHACHA_WALLET_BODY____"
@@ -62,5 +63,6 @@ static_assert(crypto::bpp_crypto_trait_ZC_out::c_bpp_values_max == CURRENCY_TX_M
 #define CRYPTO_HDS_APP_CONFIG_KDF_ROMIX             "ZANO_HDS_APP_CONFIG_KDF_ROMIX__"
 #define CRYPTO_HDS_APP_CONFIG_MAC                   "ZANO_HDS_APP_CONFIG_MAC________"
 #define CRYPTO_HDS_WALLET_GENERIC_SIGN_WITH_SPK     "ZANO_HDS_WALLET_GENERIC_SIGN_SP"
+#define CRYPTO_HDS_WALLET_WHITELIST_SIG             "ZANO_HDS_WALLET_WHITELIST_SIG__"
 
 #define CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF              "ZANO_HDS_ZC_TX_PUB_KEY_PROOF___"

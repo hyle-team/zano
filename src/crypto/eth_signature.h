@@ -39,6 +39,7 @@ namespace crypto
   // verifies secp256k1 ECDSA signature
   bool verify_eth_signature(const hash& m, const eth_public_key& pub_key, const eth_signature& sig) noexcept;
 
+  bool is_eth_pub_key_valid_nonzero(const eth_public_key& pub_key) noexcept;
 
   inline bool operator==(const eth_public_key& lhs, const eth_public_key& rhs)
   {
