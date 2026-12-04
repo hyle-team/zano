@@ -4113,17 +4113,22 @@ const std::unordered_map<crypto::public_key, tools::wallet_own_asset_context>& w
   return m_own_asset_descriptors;
 }
 //----------------------------------------------------------------------------------------------------
-bool wallet2::verify_assets_whitelist_signature(const std::string& body, const std::string& signature_hex)
+bool wallet2::verify_assets_whitelist_signature(const std::string& body, const std::string& signature_str)
 {
   crypto::public_key public_key{};
-  crypto::signature signature{};
   if (body.empty() ||
       !epee::string_tools::hex_to_pod(WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY, public_key) ||
-      !epee::string_tools::hex_to_pod(signature_hex, signature))
+      !crypto::is_pub_key_valid_nonzero(public_key))
     return false;
 
-  const auto digest = crypto::cn_fast_hash(body.data(), body.size());
-  return crypto::check_signature(digest, public_key, signature);
+  crypto::generic_schnorr_sig_s gss{};
+  if (!t_unserializable_object_from_blob(gss, epee::string_encoding::base64_decode(signature_str)))
+    return false;
+
+  crypto::hash_helper_t::hs_t hsc(2);
+  hsc.add_32_chars(CRYPTO_HDS_WALLET_WHITELIST_SIG);
+  hsc.add_hash(crypto::hash_helper_t::h(body));
+  return crypto::verify_schnorr_sig(hsc.calc_hash_no_reduce(), public_key, gss);
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::load_whitelisted_tokens() const
