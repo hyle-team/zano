@@ -40,6 +40,32 @@ namespace
   constexpr const int DASHBOARD_FALLBACK_WIDTH = 120;
   constexpr const uint32_t DASHBOARD_DOTS_CYCLE = 5;
 
+  constexpr const char RUN_COMPLETED_MARKER[] = ".coretests-run-complete";
+
+  void remove_completed_run_directories(const std::filesystem::path& root)
+  {
+    namespace fs = std::filesystem;
+    std::error_code scan_error;
+    if (!fs::is_directory(fs::symlink_status(root, scan_error)))
+      return;
+
+    for (fs::directory_iterator it(root, scan_error), end; !scan_error && it != end; it.increment(scan_error))
+    {
+      const auto& path = it->path();
+      std::error_code entry_error;
+      if (!fs::is_directory(it->symlink_status(entry_error)) ||
+          !fs::is_directory(fs::symlink_status(path / RUN_COMPLETED_MARKER, entry_error)))
+        continue;
+
+      fs::remove_all(path, entry_error);
+      if (entry_error)
+        std::cerr << "Cannot remove completed run directory " << path << ": " << entry_error.message() << '\n';
+    }
+
+    if (scan_error)
+      std::cerr << "Cannot scan run directories in " << root << ": " << scan_error.message() << '\n';
+  }
+
   bool is_stdout_tty()
   {
 #if defined(_WIN32) || defined(_WIN64)
@@ -448,12 +474,14 @@ int parallel_test_runner::run_workers_and_wait(int argc, char* argv[], const std
 
   int failed_workers = 0;
   int rc = 1;
+  const bool use_default_run_root = command_line::get_arg(m_vm, arg_run_root).empty();
 
   try
   {
-    if (command_line::get_arg(m_vm, arg_run_root).empty())
+    if (use_default_run_root)
     {
       std::filesystem::create_directories(m_run_root);
+      remove_completed_run_directories(m_run_root);
       std::filesystem::path run_dir;
       do
       {
@@ -593,6 +621,15 @@ int parallel_test_runner::run_workers_and_wait(int argc, char* argv[], const std
 
     if (failed_workers != 0 || rc != 0)
       print_worker_failure_reasons(spawned, exit_codes);
+
+    if (use_default_run_root)
+    {
+      kids.clear(); // сlose worker logs before publishing the completion marker
+      std::error_code ec;
+      std::filesystem::create_directory(m_run_root / RUN_COMPLETED_MARKER, ec);
+      if (ec)
+        std::cerr << "Cannot mark completed run directory " << m_run_root << ": " << ec.message() << '\n';
+    }
   }
   catch (const std::exception& e)
   {
