@@ -5,6 +5,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #pragma once
+#include <set>
 #include <boost/thread.hpp>
 #include <boost/bind/bind.hpp>
 #include <boost/foreach.hpp>
@@ -19,6 +20,7 @@
 #include <boost/serialization/version.hpp>
 
 #include "warnings.h"
+#include "misc_language.h"
 #include "net/levin_server_cp2.h"
 #include "p2p_protocol_defs.h"
 #include "storages/levin_abstract_invoke2.h"
@@ -202,6 +204,8 @@ namespace nodetool
     //bool fix_time_delta(std::vector<peerlist_entry>& local_peerlist, time_t local_time, int64_t& delta);
 
     bool connections_maker();
+    size_t count_outgoing_connections(bool handshaked_only);
+    misc_utils::auto_scope_leave_caller try_reserve_back_ping(uint32_t ip);
     bool peer_sync_idle_maker();
     bool do_handshake_with_peer(peerid_type& pi, p2p_connection_context& context, bool just_take_peerlist = false);
     bool do_peer_timed_sync(const net_utils::connection_context_base& context, peerid_type peer_id);
@@ -288,6 +292,9 @@ namespace nodetool
     std::vector<net_address> m_seed_nodes;
     std::vector<nodetool::peerlist_entry> m_command_line_peers;
     int64_t m_peer_livetime;
+    critical_section m_pending_back_pings_lock;
+    std::set<uint32_t> m_pending_back_ping_ips; // pings after a handshakes for check connection
+
     //keep connections to initiate some interactions
     net_server m_net_server;
 
