@@ -6280,6 +6280,7 @@ void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGI
     count_keys++;
 
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(count_keys == 1, "Exactly one owner public key must be provided");
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(crypto::is_pub_key_valid_nonzero(req.view_pub_key), "Invalid gateway view public key");
 
   if(req.descriptor_info.opt_owner_custom_schnorr_pub_key)
   {
@@ -6293,6 +6294,9 @@ void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGI
   {
     operation_register.descriptor.owner_key = req.descriptor_info.opt_owner_ecdsa_pub_key.value();
   }
+
+  const bool owner_key_valid = boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, operation_register.descriptor.owner_key);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(owner_key_valid, "Invalid gateway owner public key");
 
   operation_register.descriptor.meta_info = req.descriptor_info.meta_info;
   operation_register.view_pub_key = req.view_pub_key;
@@ -6317,10 +6321,21 @@ void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGI
   res.tx_id = ft.tx_id;
 }
 //----------------------------------------------------------------------------------------------------
+static bool is_asset_owner_valid(const currency::asset_descriptor_base& descriptor)
+{
+  if (descriptor.owner_eth_pub_key)
+    return descriptor.owner == currency::null_pkey && crypto::is_pub_key_valid_nonzero(*descriptor.owner_eth_pub_key);
+
+  return crypto::is_pub_key_valid_nonzero(descriptor.owner);
+}
+//----------------------------------------------------------------------------------------------------
 void wallet2::deploy_new_asset(const currency::asset_descriptor_base& asset_info, const std::vector<currency::tx_destination_entry>& destinations, currency::finalized_tx& ft, crypto::public_key& new_asset_id)
 {
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(asset_info.decimal_point <= 18, "too big decimal point: " << (int)asset_info.decimal_point);
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(validate_asset_ticker_full_name_and_meta_info(asset_info), "ticker or full_name are invalid (perhaps they contain invalid symbols)");
+
+  const bool use_wallet_owner = asset_info.owner == currency::null_pkey && !asset_info.owner_eth_pub_key;
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(use_wallet_owner || is_asset_owner_valid(asset_info), "Invalid asset owner public key");
 
   asset_descriptor_operation asset_reg_info{};
   fill_ado_version_based_onhardfork(asset_reg_info);
@@ -6400,6 +6415,8 @@ void wallet2::emit_asset(const crypto::public_key& asset_id, std::vector<currenc
 //----------------------------------------------------------------------------------------------------
 void wallet2::update_asset(const crypto::public_key& asset_id, const currency::asset_descriptor_base& new_descriptor, currency::finalized_tx& ft)
 {
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(is_asset_owner_valid(new_descriptor), "Invalid asset owner public key");
+
   auto own_asset_entry_it = m_own_asset_descriptors.find(asset_id);
   CHECK_AND_ASSERT_THROW_MES(own_asset_entry_it != m_own_asset_descriptors.end(), "Failed find asset_id " << asset_id << " in own assets list");
   currency::asset_descriptor_base last_adb{};
@@ -6438,6 +6455,9 @@ void wallet2::update_asset(const crypto::public_key& asset_id, const currency::a
 //----------------------------------------------------------------------------------------------------
 void wallet2::transfer_asset_ownership(const crypto::public_key& asset_id, const currency::asset_owner_pub_key_v& new_owner_v, currency::finalized_tx& ft)
 {
+  const bool owner_key_valid = boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, new_owner_v);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(owner_key_valid, "Invalid asset owner public key");
+
   auto own_asset_entry_it = m_own_asset_descriptors.find(asset_id);
   CHECK_AND_ASSERT_THROW_MES(own_asset_entry_it != m_own_asset_descriptors.end(), "Couldn't find asset_id " << asset_id << " in own assets list");
   currency::asset_descriptor_base last_adb{};
