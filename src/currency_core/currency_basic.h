@@ -1006,6 +1006,20 @@ namespace currency
     END_KV_SERIALIZE_MAP()
   };
 
+  struct alias_operation_proof
+  {
+    crypto::generic_schnorr_sig_s gss;
+    bool update_operation_flag = false; // false -- register, true -- update (otherwise we cannot determine it solely from the tx data)
+    uint8_t version = 0;
+
+    BEGIN_VERSIONED_SERIALIZE(0, version)
+      FIELD(update_operation_flag)
+      FIELD(gss)
+    END_SERIALIZE()
+
+    BOOST_SERIALIZATION_CURRENT_ARCHIVE_VER(1)
+  };
+
   struct extra_padding
   {
     std::vector<uint8_t> buff; //stub
@@ -1205,7 +1219,8 @@ namespace currency
 
   typedef boost::variant<NLSAG_sig, void_sig, ZC_sig, zarcanum_sig, gateway_sig> signature_v;
 
-  typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth, gateway_address_ownership_proof, zc_gw_balance_proof, zc_tx_pub_key_proof> proof_v;
+  typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth,
+    gateway_address_ownership_proof, zc_gw_balance_proof, zc_tx_pub_key_proof, alias_operation_proof> proof_v;
 
   //include backward compatibility defintions
   #include "currency_basic_backward_comp.inl"
@@ -1513,6 +1528,7 @@ SET_VARIANT_TAGS(currency::etc_coinbase_block_cumulative_size, 78, "etc_coinbase
 
 SET_VARIANT_TAGS(currency::zc_tx_pub_key_proof, 79, "zc_tx_pub_key_proof");
 
+SET_VARIANT_TAGS(currency::alias_operation_proof, 80, "alias_operation_proof");
 
 
 

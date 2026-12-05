@@ -4935,7 +4935,7 @@ void blockchain_storage::remove_alias_from_address(const account_public_address&
     {
       ss << std::setw(2) << i++ << " "
          << get_account_address_as_str(el.m_address) << " "
-         << (el.m_sign.empty() ? " no sig " : " SIGNED ") << " "
+         << (el.m_sign.empty() ? " no legacy sig " : " legacy SIGNED ") << " "
          << el.m_text_comment << ENDL;
     }
 
@@ -5118,18 +5118,13 @@ bool blockchain_storage::put_alias_info(const transaction& tx, extra_alias_entry
   else
   {
     //update procedure
-    CHECK_AND_ASSERT_MES(ai.m_sign.size() == 1, false, "alias " << ai.m_alias << " can't be update, wrong ai.m_sign.size() count: " << ai.m_sign.size());
-    //std::string signed_buff;
-    //make_tx_extra_alias_entry(signed_buff, ai, true);
     std::string old_address = currency::get_account_address_as_str(local_alias_history.back().m_address);
-    bool r = crypto::check_signature(get_sign_buff_hash_for_alias_update(ai), local_alias_history.back().m_address.spend_public_key, ai.m_sign.back());
-    CHECK_AND_ASSERT_MES(r, false, "Failed to check signature, alias update failed." << ENDL 
-      << "alias:                      " << ai.m_alias << ENDL
-      << "sign buff hash:             " << get_sign_buff_hash_for_alias_update(ai) << ENDL
-      << "spend public key:           " << local_alias_history.back().m_address.spend_public_key << ENDL
-      << "new address:                " << get_account_address_as_str(ai.m_address) << ENDL
-      << "signature:                  " << epee::string_tools::pod_to_hex(ai.m_sign) << ENDL 
-      << "local_alias_history.size(): " << local_alias_history.size());
+
+    if (!m_is_in_checkpoint_zone)
+    {
+      bool r = verify_alias_operation_proof(tx, tx_id, ai, &local_alias_history.back(), nullptr);
+      CHECK_AND_ASSERT_MES(r, false, "verify_alias_operation_proof failed for " << ai.m_alias);
+    }
 
     if(local_alias_history.back().m_address == ai.m_address)
     {
@@ -5594,9 +5589,8 @@ uint64_t blockchain_storage::validate_alias_reward(const transaction& tx, const 
   return true;
 }
 //------------------------------------------------------------------
-bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae)
+bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae, const crypto::hash& tx_id)
 {
-  
   bool r = validate_alias_name(eae.m_alias);
   CHECK_AND_ASSERT_MES(r, false, "failed to validate alias name!");
   bool already_have_alias = false;
@@ -5610,7 +5604,7 @@ bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const ext
       
   }
   //auto alias_history_ptr_ = m_db_aliases.get(eae.m_alias);
-  if (!already_have_alias)
+  if (!already_have_alias && !m_is_in_checkpoint_zone)
   {
     bool r = validate_alias_reward(tx, eae.m_alias);
     CHECK_AND_ASSERT_MES(r, false, "failed to validate_alias_reward");
@@ -5618,15 +5612,18 @@ bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const ext
     if (eae.m_alias.size() < ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED)
     {
       //short alias name, this aliases should be issued only by specific authority
-      CHECK_AND_ASSERT_MES(eae.m_sign.size() == 1, false, "alias " << eae.m_alias << " can't be update, wrong ai.m_sign.size() count: " << eae.m_sign.size());
-
-      bool r = crypto::check_signature(get_sign_buff_hash_for_alias_update(eae), m_core_runtime_config.alias_validation_pubkey, eae.m_sign.back());
-      CHECK_AND_ASSERT_MES(r, false, "Failed to check signature, short alias registration failed." << ENDL
-        << "alias: " << eae.m_alias << ENDL
-        << "signed_buff_hash: " << get_sign_buff_hash_for_alias_update(eae) << ENDL
-        << "public key: " << m_core_runtime_config.alias_validation_pubkey << ENDL
-        << "new_address: " << get_account_address_as_str(eae.m_address) << ENDL
-        << "signature: " << epee::string_tools::pod_to_hex(eae.m_sign));
+      bool r = verify_alias_operation_proof(tx, tx_id, eae, nullptr, &m_core_runtime_config.alias_validation_pubkey);
+      CHECK_AND_ASSERT_MES(r, false, "verify_alias_operation failed for alias " << eae.m_alias);
+    }
+    else
+    {
+      // registration of a long alias, don't need any proof
+      if (tx.hardfork_id >= ZANO_HARDFORK_08)
+      {
+        CHECK_AND_ASSERT_MES(eae.m_sign.empty(), false, "post-HF8 alias registration operations shouldn't populate m_sign");
+        CHECK_AND_ASSERT_MES(eae.m_view_key.size() <= 1, false, "post-HF8 alias registration operations can have only 1 view key");
+        CHECK_AND_ASSERT_MES(count_type_in_variant_container<alias_operation_proof>(tx.proofs) == 0, false, "post-HF8 alias registration shouldn't use alias_operation_proof");
+      }
     }
   }
   return true;
@@ -5640,7 +5637,7 @@ bool blockchain_storage::process_blockchain_tx_extra(const transaction& tx, cons
   CHECK_AND_ASSERT_MES(r, false, "failed to validate transaction extra");
   if (ei.m_alias.m_alias.size())
   {
-    r = prevalidate_alias_info(tx, ei.m_alias);
+    r = prevalidate_alias_info(tx, ei.m_alias, tx_id);
     CHECK_AND_ASSERT_MES(r, false, "failed to prevalidate_alias_info");
 
     r = put_alias_info(tx, ei.m_alias, tx_id);
@@ -6472,7 +6469,7 @@ bool blockchain_storage::validate_all_aliases_for_new_median_mode()
       tx_extra_info tei = AUTO_VAL_INIT(tei);
       bool r = parse_and_validate_tx_extra(tx_ptr->tx, tei);
       CHECK_AND_ASSERT_MES(r, false, "Internal error: tx  " << tx_id << " from block " << i << " was failed to parse");
-      if (tei.m_alias.m_alias.size() && !tei.m_alias.m_sign.size())
+      if (tei.m_alias.m_alias.size() && !has_alias_update_operation(tx_ptr->tx))
       {
         //reward
         //validate alias coast
@@ -7942,6 +7939,11 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
       {
         CHECK_AND_ASSERT_MES(found_gw_address_ids.size() == 1, false, "transaction has inputs from different GW addresses");
         CHECK_AND_ASSERT_MES(!tvc.has_non_gw_ins, false, "transaction has GW inputs combined with non-GW inputs");
+      }
+
+      if (is_coinbase(tx))
+      {
+        CHECK_AND_ASSERT_MES(count_type_in_variant_container<extra_alias_entry>(tx.extra) == 0, false, "post-HF8: alias operations in miner txs are not allowed");
       }
     }
   }

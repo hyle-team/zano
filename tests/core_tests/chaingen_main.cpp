@@ -1132,7 +1132,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gen_alias_same_alias_in_tx_pool, "3-*");   
     GENERATE_AND_PLAY_HF(gen_alias_switch_and_tx_pool, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_update_after_addr_changed, "3-*");
-    GENERATE_AND_PLAY_HF(gen_alias_blocking_reg_by_invalid_tx, "3-*");
+    GENERATE_AND_PLAY_HF(gen_alias_blocking_reg_by_invalid_tx, "3-7"); // HF8+: such a tx is rejected by the tx pool
     GENERATE_AND_PLAY_HF(gen_alias_blocking_update_by_invalid_tx, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_reg_with_locked_money, "*");
     GENERATE_AND_PLAY_HF(gen_alias_too_small_reward, "3-*");
@@ -1145,6 +1145,11 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gen_alias_default_alias, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_default_alias_last_alias_reorg, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_default_alias_info_update, "3-*");
+    GENERATE_AND_PLAY_HF(gen_alias_update_replay, "8-*");
+    GENERATE_AND_PLAY_HF(gen_alias_invalid_operation_proof, "8-*");
+    GENERATE_AND_PLAY(gen_alias_hf8_signature_switch);
+    GENERATE_AND_PLAY_HF(gen_alias_hf8_entry_restrictions, "8-*");
+    GENERATE_AND_PLAY_HF(gen_alias_and_checkpoints, "7-*");
 
     GENERATE_AND_PLAY(gen_wallet_basic_transfer);
     GENERATE_AND_PLAY(gen_wallet_refreshing_on_chain_switch);

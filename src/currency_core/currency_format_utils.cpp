@@ -1187,22 +1187,153 @@ namespace currency
     return r;
   }
   //---------------------------------------------------------------
-  bool sign_extra_alias_entry(extra_alias_entry& ai, const crypto::public_key& pkey, const crypto::secret_key& skey)
+  bool sign_extra_alias_entry(const crypto::public_key& pkey, const crypto::secret_key& skey, size_t tx_hardfork_id, extra_alias_entry& eae)
   {
-    ai.m_sign.clear();
-    get_sign_buff_hash_for_alias_update(ai);
-    crypto::signature sig = AUTO_VAL_INIT(sig);
-    crypto::generate_signature(get_sign_buff_hash_for_alias_update(ai), pkey, skey, sig);
-    ai.m_sign.push_back(sig);
+    if (tx_hardfork_id >= ZANO_HARDFORK_08)
+      return true;
+    
+    // legacy
+    eae.m_sign.clear();
+    crypto::signature sig{};
+    crypto::generate_signature(get_sign_buff_hash_for_alias_update_legacy(eae), pkey, skey, sig);
+    eae.m_sign.push_back(sig);
     return true;
   }
   //---------------------------------------------------------------
-  crypto::hash get_sign_buff_hash_for_alias_update(const extra_alias_entry& ai)
+  crypto::hash get_sign_buff_hash_for_alias_update_legacy(const extra_alias_entry& ai)
   {
     extra_alias_entry_old ai_old = ai.to_old();
     if (ai_old.m_sign.size())
       ai_old.m_sign.clear();
     return get_object_hash(ai_old);
+  }
+  //---------------------------------------------------------------
+  bool generate_alias_operation_proof(bool registration, const crypto::hash& tx_id, const crypto::secret_key& skey, const extra_alias_entry& eae, transaction& tx)
+  {
+    if (tx.hardfork_id < ZANO_HARDFORK_08)
+      return true; // don't need it
+
+    size_t n = count_type_in_variant_container<const alias_operation_proof>(tx.proofs);
+    CHECK_AND_ASSERT_MES(n == 0, false, "alias_operation_proof is already in tx.proofs");
+
+    CHECK_AND_ASSERT_MES(eae.m_sign.empty(), false, "post-HF8 alias operations shouldn't populate m_sign");
+
+    crypto::hash_helper_t::hs_t hsc(2);
+    if (registration)
+      hsc.add_32_chars(CRYPTO_HDS_ALIAS_OP_REGISTER_PROOF);
+    else
+      hsc.add_32_chars(CRYPTO_HDS_ALIAS_OP_UPDATE_PROOF);
+    hsc.add_hash(tx_id);
+
+    alias_operation_proof aop{};
+    aop.update_operation_flag = !registration;
+    bool r = crypto::generate_schnorr_sig(hsc.calc_hash_no_reduce(), skey, aop.gss);
+    CHECK_AND_ASSERT_MES(r, false, "generate_schnorr_sig failed");
+
+    tx.proofs.push_back(std::move(aop));
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool verify_alias_operation_proof(const transaction& tx, const crypto::hash& tx_id, const extra_alias_entry& eae, const extra_alias_entry_base* ae_last_item_p, const crypto::public_key* alias_validation_pubkey_p)
+  {
+    bool r = false;
+    if (tx.hardfork_id >= ZANO_HARDFORK_08)
+    {
+      const alias_operation_proof* aop_p = get_type_in_variant_container<const alias_operation_proof>(tx.proofs);
+      CHECK_AND_ASSERT_MES(aop_p, false, "cannot find alias_operation_proof in tx.proofs");
+
+      CHECK_AND_ASSERT_MES(eae.m_sign.empty(), false, "post-HF8 alias reg/update operations shouldn't populate m_sign");
+      CHECK_AND_ASSERT_MES(eae.m_view_key.size() <= 1, false, "post-HF8 alias reg/update operations can have only 1 view key");
+
+      crypto::hash_helper_t::hs_t hsc(2);
+      const crypto::public_key* pubkey_p = nullptr;
+      if (ae_last_item_p)
+      {
+        // update
+        CHECK_AND_ASSERT_MES(aop_p->update_operation_flag, false, "update_operation_flag isn't set for alias update operation");
+        hsc.add_32_chars(CRYPTO_HDS_ALIAS_OP_UPDATE_PROOF);
+        pubkey_p = &ae_last_item_p->m_address.spend_public_key;
+      }
+      else
+      {
+        // registration of a short alias
+        CHECK_AND_ASSERT_MES(!aop_p->update_operation_flag, false, "update_operation_flag is set for alias register operation");
+        hsc.add_32_chars(CRYPTO_HDS_ALIAS_OP_REGISTER_PROOF);
+        CHECK_AND_ASSERT_MES(alias_validation_pubkey_p, false, "alias_validation_pubkey_p is null");
+        pubkey_p = alias_validation_pubkey_p;
+      }
+      hsc.add_hash(tx_id);
+
+      crypto::hash signed_hash = hsc.calc_hash_no_reduce();
+      if (!crypto::verify_schnorr_sig(signed_hash, *pubkey_p, aop_p->gss))
+      {
+        LOG_PRINT_L0("Invalid alias " << (ae_last_item_p ? "update" : "register") << " operation:" << ENDL 
+          << "  alias:                " << eae.m_alias << ENDL
+          << "  signed_hash:          " << signed_hash << ENDL
+          << "  spend public key:     " << *pubkey_p << ENDL
+          << "  new address:          " << get_account_address_as_str(eae.m_address) << ENDL
+          << "  signature:            " << epst::buff_to_hex_nodelimer(t_serializable_object_to_blob(aop_p->gss)));
+        return false;
+      }
+      return true;
+    }
+
+    //
+    // legacy, pre-HF8
+    //
+    CHECK_AND_ASSERT_MES(eae.m_sign.size() == 1, false, "invalid m_sign.size() = " << eae.m_sign.size());
+    crypto::hash signed_hash = get_sign_buff_hash_for_alias_update_legacy(eae);
+    if (ae_last_item_p)
+    {
+      // legacy update
+      r = crypto::check_signature(signed_hash, ae_last_item_p->m_address.spend_public_key, eae.m_sign.back());
+    }
+    else
+    {
+      // legacy registration of a short alias
+      CHECK_AND_ASSERT_MES(alias_validation_pubkey_p, false, "alias_validation_pubkey_p is null");
+      r = crypto::check_signature(signed_hash, *alias_validation_pubkey_p, eae.m_sign.back());
+    }
+
+    if (!r)
+    {
+      LOG_PRINT_L0("Invalid legacy alias " << (ae_last_item_p ? "update" : "register") << " operation:" << ENDL 
+        << "  alias:                " << eae.m_alias << ENDL
+        << "  signed_hash:          " << signed_hash << ENDL
+        << "  spend public key:     " << (alias_validation_pubkey_p ? *alias_validation_pubkey_p : ae_last_item_p->m_address.spend_public_key) << ENDL
+        << "  new address:          " << get_account_address_as_str(eae.m_address) << ENDL
+        << "  signature:            " << epee::string_tools::pod_to_hex(eae.m_sign));
+      return false;
+    }
+
+    return true;
+  }
+  //---------------------------------------------------------------
+  // Note: it may return false for invalid txs / wrong alias operation structures
+  bool has_alias_update_operation(const transaction& tx)
+  {
+    if (tx.hardfork_id >= ZANO_HARDFORK_08)
+    {
+      const alias_operation_proof* aop_p = get_type_in_variant_container<const alias_operation_proof>(tx.proofs);
+      return aop_p && aop_p->update_operation_flag;
+    }
+    // legacy approach: treat non-empty m_sign as an update (short alias registration is also seen as an 'update')
+    const extra_alias_entry_old* eae_old_p = get_type_in_variant_container<const extra_alias_entry_old>(tx.extra);
+    const extra_alias_entry* eae_p = get_type_in_variant_container<const extra_alias_entry>(tx.extra);
+    if (!eae_old_p && !eae_p)
+      return false;
+    return (eae_p && !eae_p->m_sign.empty()) || (eae_old_p && !eae_old_p->m_sign.empty());
+  }
+  //---------------------------------------------------------------
+  std::string get_alias_sign_or_proof_as_str(const transaction& tx)
+  {
+    const alias_operation_proof* aop_p = get_type_in_variant_container<const alias_operation_proof>(tx.proofs);
+    if (aop_p)
+      return epst::buff_to_hex_nodelimer(t_serializable_object_to_blob(*aop_p));
+    const extra_alias_entry* eae_p = get_type_in_variant_container<const extra_alias_entry>(tx.extra);
+    if (eae_p && eae_p->m_sign.size() == 1)
+      return std::string("legacy:") + epst::pod_to_hex(eae_p->m_sign.back());
+    return "";
   }
   //---------------------------------------------------------------
   struct tx_extra_handler : public boost::static_visitor<bool>
@@ -2420,7 +2551,7 @@ namespace currency
     parse_and_validate_tx_extra(tx, ei);
     if (ei.m_alias.m_alias.size())
     {
-      if (ei.m_alias.m_sign.size())
+      if (has_alias_update_operation(tx))
         return GUI_TX_TYPE_UPDATE_ALIAS;
       else
         return GUI_TX_TYPE_NEW_ALIAS;
@@ -3369,6 +3500,8 @@ namespace currency
         }
       }
     }
+
+    if (ftp.pevents_dispatcher) ftp.pevents_dispatcher->RAISE_EVENT(wde_construct_tx_before_proofs_witness{ tx_prefix_hash, tx });
 
     r = generate_transacion_proofs_witness(tx, gen_context);
     CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
@@ -5679,8 +5812,7 @@ namespace currency
       return true; // nothing to decrypt; preserves legacy behavior
     return gateway_decrypt_wti(decrypt_key, gw_id, wti);
   }
-
-
+  //-----------------------------------------------------------------------------------------------------
   void prepare_wti_decrypted_attachments(tools::wallet_public::wallet_transfer_info& wti, const std::vector<currency::payload_items_v>& decrypted_att)
   {
     PROFILE_FUNC("wallet2::prepare_wti_decrypted_attachments");

@@ -66,4 +66,8 @@ static_assert(crypto::bpp_crypto_trait_ZC_out::c_bpp_values_max == CURRENCY_TX_M
 #define CRYPTO_HDS_WALLET_WHITELIST_SIG             "ZANO_HDS_WALLET_WHITELIST_SIG__"
 
 #define CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF              "ZANO_HDS_ZC_TX_PUB_KEY_PROOF___"
+
+#define CRYPTO_HDS_ALIAS_OP_REGISTER_PROOF          "ZANO_HDS_ALIAS_OP_REG_PROOF____"
+#define CRYPTO_HDS_ALIAS_OP_UPDATE_PROOF            "ZANO_HDS_ALIAS_OP_UPDATE_PROOF_"
+
 #define CRYPTO_HDS_TX_PROOFS_WITNESS                "ZANO_HDS_TX_PROOFS_WITNESS_____"

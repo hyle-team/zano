@@ -2007,13 +2007,8 @@ bool gen_wallet_alias_and_unconfirmed_txs::c3(currency::core& c, size_t ev_index
   ai.m_address = m_accounts[MINER_ACC_IDX].get_public_address();
   ai.m_view_key.push_back(m_accounts[MINER_ACC_IDX].get_keys().view_secret_key);
 
-  bool r = sign_extra_alias_entry(ai, m_accounts[ALICE_ACC_IDX].get_keys().account_address.spend_public_key, m_accounts[ALICE_ACC_IDX].get_keys().spend_secret_key);
-  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-
   transaction tx{};
-  std::vector<tx_destination_entry> destinations({tx_destination_entry(1, null_pub_addr)});
-  destinations.back().flags |= tx_destination_entry_flags::tdef_explicit_native_asset_id | tx_destination_entry_flags::tdef_zero_amount_blinding_mask;
-  alice_wlt->transfer(destinations, 0, 0, TESTS_DEFAULT_FEE, std::vector<currency::extra_v>({ ai }), empty_attachment, tx);
+  alice_wlt->request_alias_update(ai, tx, TESTS_DEFAULT_FEE);
 
 
   bool has_relates_alias_in_unconfirmed = false;
@@ -2044,14 +2039,7 @@ bool gen_wallet_alias_via_special_wallet_funcs::generate(std::vector<test_event_
   DO_CALLBACK(events, "configure_core");
 
   MAKE_NEXT_BLOCK(events, blk_1, blk_0, miner_acc);
-
-  extra_alias_entry ai = AUTO_VAL_INIT(ai);
-  ai.m_alias = "minerminer";
-  ai.m_address = miner_acc.get_public_address();
-  block blk_2{};
-  bool r = generator.construct_pow_block_with_alias_info_in_coinbase(miner_acc, blk_1, ai, blk_2);
-  CHECK_AND_ASSERT_MES(r, false, "construct_pow_block_with_alias_info_in_coinbase failed");
-  ADD_CUSTOM_EVENT(events, blk_2);
+  MAKE_NEXT_BLOCK(events, blk_2, blk_1, miner_acc);
 
   REWIND_BLOCKS_N(events, blk_2r, blk_2, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
 
@@ -2062,7 +2050,15 @@ bool gen_wallet_alias_via_special_wallet_funcs::generate(std::vector<test_event_
 
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2r, miner_acc, std::list<transaction>({ tx_0, tx_1, tx_2 }));
 
-  REWIND_BLOCKS_N(events, blk_3r, blk_3, miner_acc, WALLET_DEFAULT_TX_SPENDABLE_AGE);
+  extra_alias_entry ai = AUTO_VAL_INIT(ai);
+  ai.m_alias = "minerminer";
+  ai.m_address = miner_acc.get_public_address();
+  std::list<transaction> tx_list;
+  bool r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3, miner_acc, ai, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3, miner_acc, tx_list);
+
+  REWIND_BLOCKS_N(events, blk_4r, blk_4, miner_acc, WALLET_DEFAULT_TX_SPENDABLE_AGE - 1);
 
   DO_CALLBACK(events, "c1");
 
@@ -2129,6 +2125,22 @@ bool gen_wallet_alias_via_special_wallet_funcs::c1(currency::core& c, size_t ev_
   r = c.get_blockchain_storage().get_alias_info(ai.m_alias, ai2);
   CHECK_AND_ASSERT_MES(r, false, "get_alias_info failed");
   CHECK_AND_ASSERT_MES(ai2.m_text_comment == ai.m_text_comment && ai2.m_address == m_accounts[MINER_ACC_IDX].get_public_address(), false, "Incorrect alias info retunred by get_alias_info");
+
+  // the new owner updates the alias once again, now on top of an entry that already has a signature
+  std::shared_ptr<tools::wallet2> miner_wlt = init_playtime_test_wallet(events, c, MINER_ACC_IDX);
+  miner_wlt->refresh();
+  ai.m_text_comment = "Update again!";
+  ai.m_address = m_accounts[ALICE_ACC_IDX].get_public_address();
+  miner_wlt->request_alias_update(ai, res_tx, TESTS_DEFAULT_FEE);
+
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 1, false, "Incorrect txs count in the pool");
+  r = mine_next_pow_block_in_playtime(m_accounts[MINER_ACC_IDX].get_public_address(), c);
+  CHECK_AND_ASSERT_MES(r, false, "mine_next_pow_block_in_playtime failed");
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 0, false, "Incorrect txs count in the pool");
+
+  r = c.get_blockchain_storage().get_alias_info(ai.m_alias, ai2);
+  CHECK_AND_ASSERT_MES(r, false, "get_alias_info failed");
+  CHECK_AND_ASSERT_MES(ai2.m_text_comment == ai.m_text_comment && ai2.m_address == m_accounts[ALICE_ACC_IDX].get_public_address(), false, "Incorrect alias info retunred by get_alias_info");
 
   return true;
 }

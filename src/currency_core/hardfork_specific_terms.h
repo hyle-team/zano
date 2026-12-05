@@ -130,6 +130,10 @@ namespace currency
     DEFINE_TERMS(   no,   no,   no,   no,   one,  one,  one,  one,  one,    proofs,            asset_operation_ownership_proof     );
     DEFINE_TERMS(   no,   no,   no,   no,   one,  one,  one,  one,  one,    proofs,            asset_operation_ownership_proof_eth );
     DEFINE_TERMS(   no,   no,   no,   no,   no,   no,   one,  no,   one,    proofs,            gateway_address_ownership_proof     );
+    DEFINE_TERMS(   no,   no,   no,   no,   no,   no,   no,   no,   one,    proofs,            alias_operation_proof               );
+    //
+    //               0     1     2     3     4     5     6     7      8   
+
 
 
 
