@@ -1197,5 +1197,24 @@ namespace currency
 
     return true;
   }
+  //---------------------------------------------------------------
+  bool get_transaction_raw_hash(const transaction& tx, crypto::hash& h)
+  {
+    // Hash of the tx exactly as it is serialized: prefix, attachment, signatures, proofs and, since HF8, proofs_witness.
+    // The tx id (get_transaction_hash) covers the prefix only, so copies of one tx that differ in anything else
+    // have the same id and different raw hashes.
+    // It is always calculated from the object, never from a received blob: the same object gives the same value
+    // when the tx enters the pool and when it is taken back from a block.
+
+    h = null_hash;
+    blobdata blob;
+    if(!tx_to_blob(tx, blob))
+    {
+      LOG_ERROR("[get_transaction_raw_hash]: failed to serialize tx " << get_transaction_hash(tx));
+      return false;
+    }
+    get_blob_hash(blob, h);
+    return true;
+  }
 
 } // namespace currency
