@@ -22,6 +22,7 @@ using namespace epee;
 #include "currency_core/currency_core.h"
 #include "storages/portable_storage_template_helper.h"
 #include "crypto/crypto.h"
+#include "currency_core/crypto_config.h"
 #include "storages/http_abstract_invoke.h"
 #include "net/http_client.h"
 #include "currency_core/genesis_acc.h"
@@ -39,33 +40,34 @@ using namespace nodetool;
 
 namespace
 {
-  const command_line::arg_descriptor<std::string> arg_ip                  ("ip", "set ip", "127.0.0.1");
-  const command_line::arg_descriptor<size_t>      arg_port                ("port", "set port");
-  const command_line::arg_descriptor<size_t>      arg_rpc_port            ("rpc-port", "set rpc port", RPC_DEFAULT_PORT);
-  const command_line::arg_descriptor<uint32_t>    arg_timeout             ("timeout", "set timeout", 5000);
-  const command_line::arg_descriptor<std::string> arg_priv_key            ("private-key", "private key to subscribe debug command");
-  const command_line::arg_descriptor<uint64_t>    arg_peer_id             ("peer-id", "peerid if known(if not - will be requested)", 0);
-  const command_line::arg_descriptor<bool>        arg_generate_keys       ("generate-keys-pair", "generate private and public keys pair");
-  const command_line::arg_descriptor<bool>        arg_request_stat_info   ("request-stat-info", "request statistics information");
-  const command_line::arg_descriptor<uint64_t>    arg_log_journal_len     ( "log-journal-len", "Specify length of list of last error messages in log");
-  const command_line::arg_descriptor<bool>        arg_request_net_state   ("request-net-state", "request network state information (peer list, connections count)");
-  const command_line::arg_descriptor<bool>        arg_get_daemon_info     ("rpc-get-daemon-info", "request daemon state info vie rpc (--rpc-port option should be set ).");
-  const command_line::arg_descriptor<bool>        arg_get_aliases         ("rpc-get-aliases", "request daemon aliases all list");
-  const command_line::arg_descriptor<std::string> arg_increment_build_no  ( "increment-build-no", "Increment build nimber");
-  const command_line::arg_descriptor<std::string> arg_upate_maintainers_info  ("update-maintainers-info", "Push maintainers info into the network, update-maintainers-info=file-with-info.json");
-  const command_line::arg_descriptor<std::string> arg_update_build_no     ("update-build-no", "Updated version number in version template file");
-  const command_line::arg_descriptor<std::string> arg_generate_genesis    ("generate-genesis", "Generate genesis coinbase based on config file");
-  const command_line::arg_descriptor<uint64_t>    arg_genesis_split_amount  ( "genesis-split-amount", "Set split amount for generating genesis block");
-  const command_line::arg_descriptor<std::string> arg_get_info_flags      ( "getinfo-flags-hex", "Set of bits for rpc-get-daemon-info", "");
-  const command_line::arg_descriptor<bool>        arg_get_anonymized_peers( "get-anonymized-peers", "Retrieves anonymized peers connected to the specified peer.");
-  const command_line::arg_descriptor<bool>        arg_do_consloe_log     ( "do-console-log", "Tool generates debug console output(debug purposes)");
-  const command_line::arg_descriptor<std::string> arg_generate_integrated_address  ( "generate-integrated-address", "Tool create integrated address from simple address and payment_id");
-  const command_line::arg_descriptor<bool>        arg_allow_legacy_payment_id_size ( "allow-legacy-payment-id-size", "Temporary (till HF6) removes requirement for payment id to be 8 bytes long");
-  const command_line::arg_descriptor<std::string> arg_pack_file           ("pack-file", "perform gzip-packing and calculate hash for a given file");
-  const command_line::arg_descriptor<std::string> arg_unpack_file         ("unpack-file", "Perform gzip-unpacking and calculate hash for a given file");
-  const command_line::arg_descriptor<std::string> arg_target_file         ("target-file", "Specify target file for pack-file and unpack-file commands");
-  const command_line::arg_descriptor<std::string> arg_lmdb_page_4to16          ("convert-lmdb-4to16", "Perform LMDB conversion from 4k page size to 16k page size");
-  //const command_line::arg_descriptor<std::string> arg_send_ipc            ("send-ipc", "Send IPC request to UI");
+  const command_line::arg_descriptor<std::string> arg_ip                            ("ip", "set ip", "127.0.0.1");
+  const command_line::arg_descriptor<size_t>      arg_port                          ("port", "set port");
+  const command_line::arg_descriptor<size_t>      arg_rpc_port                      ("rpc-port", "set rpc port", RPC_DEFAULT_PORT);
+  const command_line::arg_descriptor<uint32_t>    arg_timeout                       ("timeout", "set timeout", 5000);
+  const command_line::arg_descriptor<std::string> arg_priv_key                      ("private-key", "a private key to sign with (for various commands)");
+  const command_line::arg_descriptor<uint64_t>    arg_peer_id                       ("peer-id", "peerid if known(if not - will be requested)", 0);
+  const command_line::arg_descriptor<bool>        arg_generate_keys                 ("generate-keys-pair", "generate private and public keys pair");
+  const command_line::arg_descriptor<bool>        arg_request_stat_info             ("request-stat-info", "request statistics information");
+  const command_line::arg_descriptor<uint64_t>    arg_log_journal_len               ("log-journal-len", "Specify length of list of last error messages in log");
+  const command_line::arg_descriptor<bool>        arg_request_net_state             ("request-net-state", "request network state information (peer list, connections count)");
+  const command_line::arg_descriptor<bool>        arg_get_daemon_info               ("rpc-get-daemon-info", "request daemon state info vie rpc (--rpc-port option should be set ).");
+  const command_line::arg_descriptor<bool>        arg_get_aliases                   ("rpc-get-aliases", "request daemon aliases all list");
+  const command_line::arg_descriptor<std::string> arg_increment_build_no            ("increment-build-no", "Increment build nimber");
+  const command_line::arg_descriptor<std::string> arg_upate_maintainers_info        ("update-maintainers-info", "Push maintainers info into the network, update-maintainers-info=file-with-info.json");
+  const command_line::arg_descriptor<std::string> arg_update_build_no               ("update-build-no", "Updated version number in version template file");
+  const command_line::arg_descriptor<std::string> arg_generate_genesis              ("generate-genesis", "Generate genesis coinbase based on config file");
+  const command_line::arg_descriptor<uint64_t>    arg_genesis_split_amount          ("genesis-split-amount", "Set split amount for generating genesis block");
+  const command_line::arg_descriptor<std::string> arg_get_info_flags                ("getinfo-flags-hex", "Set of bits for rpc-get-daemon-info", "");
+  const command_line::arg_descriptor<bool>        arg_get_anonymized_peers          ("get-anonymized-peers", "Retrieves anonymized peers connected to the specified peer.");
+  const command_line::arg_descriptor<bool>        arg_do_consloe_log                ("do-console-log", "Tool generates debug console output(debug purposes)");
+  const command_line::arg_descriptor<std::string> arg_generate_integrated_address   ("generate-integrated-address", "Tool create integrated address from simple address and payment_id");
+  const command_line::arg_descriptor<bool>        arg_allow_legacy_payment_id_size  ("allow-legacy-payment-id-size", "Temporary (till HF6) removes requirement for payment id to be 8 bytes long");
+  const command_line::arg_descriptor<std::string> arg_pack_file                     ("pack-file", "perform gzip-packing and calculate hash for a given file");
+  const command_line::arg_descriptor<std::string> arg_unpack_file                   ("unpack-file", "Perform gzip-unpacking and calculate hash for a given file");
+  const command_line::arg_descriptor<std::string> arg_target_file                   ("target-file", "Specify target file for pack-file and unpack-file commands");
+  const command_line::arg_descriptor<std::string> arg_lmdb_page_4to16               ("convert-lmdb-4to16", "Perform LMDB conversion from 4k page size to 16k page size");
+  const command_line::arg_descriptor<std::string> arg_sign_asset_whitelist          ("sign-asset-whitelist", "Signs given asset whitelist json file with the secret key provided");
+
 }
 
 typedef COMMAND_REQUEST_STAT_INFO_T<t_currency_protocol_handler<core>::stat_info> COMMAND_REQUEST_STAT_INFO;
@@ -734,7 +736,7 @@ std::string get_password(const std::string& promt)
   return res;
 }
 //---------------------------------------------------------------------------------------------------------------
-bool get_private_key(crypto::secret_key& pk, po::variables_map& vm)
+bool get_private_key(po::variables_map& vm, const std::string& key_name_for_prompt, const crypto::public_key& expected_pubic_key, crypto::secret_key& sk)
 {
   std::string key_str;
 
@@ -744,21 +746,21 @@ bool get_private_key(crypto::secret_key& pk, po::variables_map& vm)
   }
   else
   {
-    key_str = get_password("Enter maintenance private key:");
+    key_str = get_password(std::string("Enter ") + key_name_for_prompt + " private key:");
   }
   
-  if(!string_tools::hex_to_pod(key_str, pk))
+  if(!string_tools::hex_to_pod(key_str, sk))
   {
     std::cout << "ERROR: incorrect private key entered" << ENDL;
     return false;
   }
-  crypto::public_key pubkey = AUTO_VAL_INIT(pubkey);
-  if(!crypto::secret_key_to_public_key(pk, pubkey))
+  crypto::public_key pubkey{};
+  if(!crypto::secret_key_to_public_key(sk, pubkey))
   {
     std::cout << "ERROR: wrong private key (secret_key_to_public_key failed)" << ENDL;
     return false;
   }
-  if( pubkey != tools::get_public_key_from_string(P2P_MAINTAINERS_PUB_KEY))
+  if( pubkey != expected_pubic_key)
   {
     std::cout << "ERROR: wrong pritvate key (public key missmatch)" << ENDL;
     return false;
@@ -832,8 +834,15 @@ bool handle_update_maintainers_info(po::variables_map& vm)
     return false;
   }
 
-   crypto::secret_key prvk = AUTO_VAL_INIT(prvk);
-  if(!get_private_key(prvk, vm))
+  crypto::secret_key prvk{};
+  crypto::public_key maintenance_pk{};
+  if (!crypto::parse_tpod_from_hex_string(P2P_MAINTAINERS_PUB_KEY, maintenance_pk) || !crypto::is_pub_key_valid_nonzero(maintenance_pk))
+  {
+    std::cout << "Invalid P2P_MAINTAINERS_PUB_KEY: " << P2P_MAINTAINERS_PUB_KEY << ENDL;
+    return false;
+  }
+
+  if(!get_private_key(vm, "maintenence", maintenance_pk, prvk))
   {
     std::cout << "ERROR: secret key error" << ENDL;
     return false;
@@ -852,7 +861,7 @@ bool handle_update_maintainers_info(po::variables_map& vm)
   mi.timestamp = time(NULL);  
   std::cout << "timestamp: " << mi.timestamp << ENDL;
   epee::serialization::store_t_to_binary(mi, req.maintainers_info_buff);
-  crypto::generate_signature(currency::get_blob_hash(req.maintainers_info_buff), tools::get_public_key_from_string(P2P_MAINTAINERS_PUB_KEY), prvk, req.sign);
+  crypto::generate_signature(currency::get_blob_hash(req.maintainers_info_buff), maintenance_pk, prvk, req.sign);
 
   std::string daemon_addr = command_line::get_arg(vm, arg_ip) + ":" + std::to_string(command_line::get_arg(vm, arg_rpc_port));
   r = net_utils::invoke_http_bin_remote_command2(daemon_addr + "/set_maintainers_info.bin", req, res, http_client, command_line::get_arg(vm, arg_timeout));
@@ -1140,7 +1149,7 @@ bool handle_pack_file(po::variables_map& vm)
     return process_archive(gzip_decoder, false, path_target, source, target);
   }
 }
-
+//---------------------------------------------------------------------------------------------------------------
 bool handle_lmdb_page_4to16(po::variables_map& vm)
 {
   std::string path_source;
@@ -1167,7 +1176,59 @@ bool handle_lmdb_page_4to16(po::variables_map& vm)
   std::cout << "Converted successfully" << ENDL;
   return true;
 }
+//---------------------------------------------------------------------------------------------------------------
+bool handle_sign_asset_whitelist(po::variables_map& vm)
+{
+  crypto::public_key pk{};
+  if (!crypto::parse_tpod_from_hex_string(WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY, pk) || !crypto::is_pub_key_valid_nonzero(pk))
+  {
+    std::cout << "Invalid WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY: " << WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY << ENDL;
+    return false;
+  }
+  
+  crypto::secret_key sk{};
+  if (!get_private_key(vm, "asset whitelist", pk, sk))
+    return false;
 
+  const std::string path = command_line::get_arg(vm, arg_sign_asset_whitelist);
+  std::string body;
+  if (!file_io_utils::load_file_to_string(path, body) || body.empty())
+  {
+    std::cout << "ERROR: unable to read " << path << ENDL;
+    return false;
+  }
+
+  crypto::hash_helper_t::hs_t hsc(2);
+  hsc.add_32_chars(CRYPTO_HDS_WALLET_WHITELIST_SIG);
+  hsc.add_hash(crypto::hash_helper_t::h(body));
+  const crypto::hash h = hsc.calc_hash_no_reduce();
+
+  crypto::generic_schnorr_sig_s gss{};
+  if (!crypto::generate_schnorr_sig(h, sk, gss) || !crypto::verify_schnorr_sig(h, pk, gss))
+  {
+    std::cout << "ERROR: failed to sign " << path << ENDL;
+    return false;
+  }
+
+  std::string gss_blob = t_serializable_object_to_blob(gss);
+  const std::string encoded_signature = string_encoding::base64_encode(gss_blob);
+
+  if (string_encoding::base64_decode(encoded_signature) != gss_blob)
+  {
+    std::cout << "INTERNAL ERROR: base64 missmatch" << ENDL;
+    return false;
+  }
+
+  std::string signature_filename = path + ".signature";
+  if (!file_io_utils::save_string_to_file(signature_filename, encoded_signature))
+  {
+    std::cout << "ERROR: unable to write " << signature_filename << ENDL;
+    return false;
+  }
+
+  std::cout << "Signed successfully, signature:" << ENDL << encoded_signature << ENDL << ENDL << "Written into: " << signature_filename << ENDL;
+  return true;
+}
 
 //---------------------------------------------------------------------------------------------------------------
 
@@ -1214,6 +1275,7 @@ int main(int argc, char* argv[])
   command_line::add_arg(desc_params, arg_pack_file);
   command_line::add_arg(desc_params, arg_unpack_file);
   command_line::add_arg(desc_params, arg_target_file);
+  command_line::add_arg(desc_params, arg_sign_asset_whitelist);
   //command_line::add_arg(desc_params, arg_send_ipc);
   
 
@@ -1291,6 +1353,10 @@ int main(int argc, char* argv[])
   else if (command_line::has_arg(vm, arg_lmdb_page_4to16))
   {
     return handle_lmdb_page_4to16(vm) ? EXIT_SUCCESS : EXIT_FAILURE;
+  }
+  else if (command_line::has_arg(vm, arg_sign_asset_whitelist))
+  {
+    return handle_sign_asset_whitelist(vm) ? EXIT_SUCCESS : EXIT_FAILURE;
   }
   /*else if (command_line::has_arg(vm, arg_send_ipc))
   {

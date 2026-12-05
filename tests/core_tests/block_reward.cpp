@@ -141,7 +141,8 @@ bool block_template_against_txs_size::c1(currency::core& c, size_t ev_index, con
 //   2) M < S < 2 * M (the penalty zone): the block is valid, the reward is CURRENCY_BLOCK_REWARD * (2 * M - S) * S / M^2;
 //   3) S >= 2 * M: the block is invalid (the formula gives zero for S == 2 * M);
 //   4) the coinbase must state the real size of the block and pay exactly the reward of that size: not more, not less;
-//   5) the block template stays out of the penalty zone (tx fees are burned, so a miner gets nothing for a bigger block).
+//   5) the block template stays out of the penalty zone (tx fees are burned, so a miner gets nothing for a bigger block);
+//   6) the biggest tx the pool accepts fits into the block template.
 //
 // generate() only gives coins to the miner, all the scenarios are played inside c1().
 //
@@ -380,6 +381,7 @@ bool block_size_penalty_zone::c1(currency::core& c, size_t ev_index, const std::
   // S5   | 2 * M       | the real one            | a block of 2 * M - 1        | rejected: the block is too big
   // S6   | 2 * M + 1   | the real one            | a block of 2 * M - 1        | rejected: the block is too big
   // S7   | the txs of S5 and S6 are sent to the pool, a block is mined using the block template | one tx is taken, the full reward
+  // S8   | the same, the only tx in the pool is the biggest one the pool accepts                | the tx is taken
   // The txs of a rejected block (S3a .. S3c, S5, S6) never go to the pool: they came with the block only.
 
   const size_t M = CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE;
@@ -513,6 +515,24 @@ bool block_size_penalty_zone::c1(currency::core& c, size_t ev_index, const std::
     CHECK_AND_ASSERT_EQ(txs.size(), 1);
     CHECK_AND_ASSERT_TRUE(check_top_block(c, *miner_wlt, txs, full_reward, "S7"));
     CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), txs_5.size());
+  }
+
+  // S8: the biggest tx the pool accepts
+  {
+    CHECK_AND_ASSERT_TRUE(mine_next_pow_blocks_in_playtime(miner_addr, c, txs_5.size())); // the txs that are left in the pool go one per block
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+
+    transaction tx{};
+    CHECK_AND_ASSERT_TRUE(make_tx_of_size(*alice_wlt, get_tx_pool_max_tx_blob_size(true, false), tx));
+    tx_verification_context tvc{};
+    c.handle_incoming_tx(t_serializable_object_to_blob(tx), tvc, false);
+    CHECK_AND_ASSERT_MES(tvc.m_added_to_pool, false, "S8: the tx is not accepted by the pool");
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+
+    block b{};
+    CHECK_AND_ASSERT_TRUE(mine_next_pow_block_in_playtime(miner_addr, c, &b));
+    CHECK_AND_ASSERT_EQ(b.tx_hashes.size(), 1);
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
   }
 
   CHECK_AND_ASSERT_EQ(bcs.get_current_comulative_blocksize_limit(), 2 * M); // the big blocks haven't moved the median

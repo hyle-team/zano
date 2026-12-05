@@ -47,7 +47,7 @@ struct gw_nonce_playtime_base : public gw_nonce_test_base
   virtual bool c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events) = 0;
 
 protected:
-  enum tx_push_result { tx_accepted, tx_rejected, tx_already_exists };
+  enum tx_push_result { tx_accepted, tx_rejected, tx_declined, tx_already_exists };
   typedef std::vector<const currency::transaction*> txs_refs;
 
   // gw-only tx of the gw address #gw_index with the given nonce and fee; padding_size > 0 makes the tx bigger
@@ -84,7 +84,7 @@ struct gw_nonce_block_template : public gw_nonce_playtime_base
 
 struct gw_nonce_template_size_caps : public gw_nonce_playtime_base
 {
-  gw_nonce_template_size_caps() : gw_nonce_playtime_base(2) {}
+  gw_nonce_template_size_caps() : gw_nonce_playtime_base(3) {}
   bool c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events) override;
 };
 
