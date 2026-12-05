@@ -226,7 +226,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 
 #ifndef TESTNET
   #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist.json"
-  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "fcca69bf467b915607a6cd57dc8669ab61e242203c08d92207443d0c0b8ae207"s
+  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "fcca69bf467b915607a6cd57dc8669ab61e242203c08d92207443d0c0b8ae207"
 #else
   #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist_testnet.json"
   #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "a00368850f5d0e1ec84f54120eca1fc63e2b2fb9c7bd89e242e499c6fbdd6fb1"
