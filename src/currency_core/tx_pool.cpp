@@ -302,10 +302,13 @@ namespace currency
     TIME_MEASURE_FINISH_PD(begin_tx_time);
 
     TIME_MEASURE_START_PD(update_db_time);
+    const bool notify = m_txpool_notify && !kept_by_block && !m_db_transactions.get(id);
+    bool committed = false;
     misc_utils::auto_scope_leave_caller seh = misc_utils::create_scope_leave_handler([&]()
     {
       TIME_MEASURE_START_PD(db_commit_time);
       db_tx_ptr->commit_transaction();
+      committed = true;
       TIME_MEASURE_FINISH_PD(db_commit_time);
 
     });
@@ -325,6 +328,9 @@ namespace currency
     on_tx_add(id, tx, kept_by_block);
 
     TIME_MEASURE_FINISH_PD(update_db_time);
+    seh.reset();
+    if (notify && committed)
+      m_txpool_notify(tx, id, blob_size, fee);
     return true;
   }
   //---------------------------------------------------------------------------------

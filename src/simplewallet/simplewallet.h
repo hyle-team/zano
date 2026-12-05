@@ -7,6 +7,10 @@
 #pragma once
 
 #include <memory>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
+#include <thread>
 
 #include <boost/program_options/variables_map.hpp>
 
@@ -43,6 +47,8 @@ namespace currency
     void handle_command_line(const boost::program_options::variables_map& vm);
 
     bool run_console_handler();
+    void auto_refresh();
+    void stop_auto_refresh();
 
     bool new_wallet(const std::string &wallet_file, const std::string& password, bool create_auditable_wallet);
     bool open_wallet(const std::string &wallet_file, const std::string& password);
@@ -196,6 +202,7 @@ namespace currency
     std::string m_import_path;
 
     std::string m_daemon_address;
+    std::string m_daemon_zmq_endpoint;
     std::string m_daemon_host;
     int m_daemon_port;
     bool m_do_refresh_after_load;
@@ -222,9 +229,16 @@ namespace currency
     uint64_t m_password_salt;
 
     epee::console_handlers_binder m_cmd_binder;
+    epee::async_console_handler m_console_handler;
+    std::mutex m_wallet_mutex;
+    std::mutex m_refresh_wait_mutex;
+    std::condition_variable m_refresh_wakeup;
+    std::atomic<bool> m_auto_refresh_stop{false};
+    std::atomic<bool> m_refresh_cancel{false};
+    std::thread m_refresh_thread;
+    bool m_background_refresh = false;
 
     std::shared_ptr<tools::wallet2> m_wallet;
-    net_utils::http::http_simple_client m_http_client;
     refresh_progress_reporter_t m_refresh_progress_reporter;
   };
 }

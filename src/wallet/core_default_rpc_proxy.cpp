@@ -62,6 +62,8 @@ namespace tools
   bool default_http_core_proxy::call_COMMAND_RPC_INVOKE(const std::string& uri, const std::string& body, int& response_code, std::string& response_body) 
   {
     return call_request([&]() {
+      if (m_transport)
+        return m_transport->invoke(uri, body, response_code, response_body, m_connection_timeout);
 #ifdef MOBILE_WALLET_BUILD
       LOG_PRINT_L0("[INVOKE_PROXY] ---> " << uri)
 #endif
@@ -165,6 +167,8 @@ namespace tools
   bool default_http_core_proxy::check_connection()
   {
     CRITICAL_REGION_LOCAL(m_lock);
+    if (m_transport)
+      return call_request([&] { return m_transport->check_connection(m_connection_timeout); });
     if (m_http_client.is_connected())
       return true;
 
@@ -239,6 +243,8 @@ namespace tools
   //------------------------------------------------------------------------------------------------------------------------------
   uint64_t default_http_core_proxy::get_download_speed()
   {
+    if (m_transport)
+      return m_transport->get_download_speed();
     return m_http_client.get_download_speed();
   }
   //------------------------------------------------------------------------------------------------------------------------------
@@ -248,7 +254,14 @@ namespace tools
     m_attempts_count = repeats_count;
   }
   //------------------------------------------------------------------------------------------------------------------------------
-  default_http_core_proxy::default_http_core_proxy(): //:m_plast_daemon_is_disconnected(&m_last_daemon_is_disconnected_stub),
+  void default_http_core_proxy::cancel_pending_requests()
+  {
+    if (m_transport)
+      m_transport->cancel_pending_requests();
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  default_http_core_proxy::default_http_core_proxy(std::shared_ptr<i_daemon_rpc_transport> transport):
+    m_transport(std::move(transport)),
     //m_last_success_interract_time(0),
     m_connection_timeout(WALLET_RCP_CONNECTION_TIMEOUT),
     m_attempts_count(WALLET_RCP_COUNT_ATTEMNTS)

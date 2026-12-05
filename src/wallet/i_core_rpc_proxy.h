@@ -62,6 +62,7 @@ namespace tools
     }
 
     virtual bool check_connection(){ return false; }
+    virtual void cancel_pending_requests() {}
     virtual time_t get_last_success_interract_time() { return 0; }
     virtual uint64_t get_download_speed() { return 0; }
     std::shared_ptr<const proxy_diagnostic_info> get_proxy_diagnostic_info() const { return m_pdiganostic_info; }

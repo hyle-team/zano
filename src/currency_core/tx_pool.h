@@ -9,6 +9,7 @@
 
 
 #include <set>
+#include <functional>
 #include <unordered_map>
 #include <unordered_set>
 #include <boost/serialization/version.hpp>
@@ -106,6 +107,9 @@ namespace currency
     bool add_transaction_to_black_list(const transaction& tx);
     bool force_relay_pool() const;
     bool set_protocol(i_currency_protocol* pprotocol);
+    using txpool_notify = std::function<void(const transaction&, const crypto::hash&, uint64_t, uint64_t)>;
+    // Install before processing starts; invoked synchronously after a pool commit.
+    void set_txpool_notify(txpool_notify notify) { m_txpool_notify = std::move(notify); }
 
 
     void on_idle();
@@ -149,6 +153,7 @@ namespace currency
 #endif
 
   private:
+    txpool_notify m_txpool_notify;
     bool on_tx_add(crypto::hash tx_id, const transaction& tx, bool kept_by_block);
     bool on_tx_remove(const crypto::hash &tx_id, const transaction& tx, bool kept_by_block);
     bool insert_key_images(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block);

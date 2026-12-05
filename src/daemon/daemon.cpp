@@ -28,6 +28,10 @@ using namespace epee;
 #include "currency_core/core_tools.h"
 #include "common/callstack_helper.h"
 #include "common/pre_download.h"
+#ifdef ENABLE_ZMQ
+#include "zmq/zmq_daemon.h"
+#include "zmq/zmq_server.h"
+#endif
 
 #include <cstdlib>
 
@@ -186,6 +190,9 @@ int main(int argc, char* argv[])
 #endif
   bc_services::bc_offers_service::init_options(desc_cmd_sett);
   currency::stratum_server::init_options(desc_cmd_sett);
+#ifdef ENABLE_ZMQ
+  currency::init_zmq_options(desc_cmd_sett);
+#endif
   tools::db::db_backend_selector::init_options(desc_cmd_sett);
 
   po::options_description desc_options("Allowed options");
@@ -411,6 +418,15 @@ int main(int argc, char* argv[])
   }
 
   //detect if console is available
+#ifdef ENABLE_ZMQ
+  auto zmq_server = currency::start_zmq(vm, ccore, rpc_server, [&p2psrv] { p2psrv.send_stop_signal(); });
+  auto zmq_stopper = epee::misc_utils::create_scope_leave_handler([&zmq_server]
+  {
+    if (zmq_server)
+      zmq_server->stop();
+  });
+#endif
+
   if (isatty(fileno(stdin)))
   {
     // start components
@@ -466,6 +482,10 @@ int main(int argc, char* argv[])
   LOG_PRINT_L0("p2p net loop stopped");
 
   //stop components
+#ifdef ENABLE_ZMQ
+  if (zmq_server)
+    zmq_server->stop();
+#endif
   if (stratum_enabled)
   {
     LOG_PRINT_L0("Stopping stratum server...");

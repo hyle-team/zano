@@ -9,6 +9,10 @@ Be sure to clone the repository properly:\
 # Building
 --------
 
+Optional daemon ZeroMQ RPC/events and full simplewallet synchronization are
+available with `-DENABLE_ZMQ=ON`, using the pinned `contrib/zeromq` submodule.
+ZMQ-enabled simplewallet defaults to ZMQ data transport; HTTP requires
+`--daemon-transport http`. See [ZeroMQ setup, protocol, and logging](docs/ZMQ.md).
 
 ### Dependencies
 | component / version | minimum <br>(not recommended but may work) | recommended | most recent of what we have ever tested |

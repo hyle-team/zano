@@ -6,6 +6,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #pragma once
+#include <functional>
 #include <boost/program_options/options_description.hpp>
 #include <boost/program_options/variables_map.hpp>
 #include <boost/program_options.hpp>
@@ -370,6 +371,9 @@ namespace currency
     uint64_t validate_alias_reward(const transaction& tx, const std::string& ai)const;
     void set_event_handler(i_core_event_handler* event_handler) const;
     i_core_event_handler* get_event_handler() const;
+    using block_notify = std::function<void(const std::vector<block>&)>;
+    // Install before processing starts; invoked synchronously after a chain commit.
+    void set_block_notify(block_notify notify) { m_block_notify = std::move(notify); }
     uint64_t get_last_timestamps_check_window_median() const;
     uint64_t get_last_n_blocks_timestamps_median(size_t n) const;
     bool prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae);
@@ -635,6 +639,8 @@ namespace currency
     //events
     checkpoints m_checkpoints;
     mutable core_runtime_config m_core_runtime_config;
+    block_notify m_block_notify;
+    std::vector<block> m_notification_blocks;
     mutable i_core_event_handler* m_event_handler;
     mutable i_core_event_handler m_event_handler_stub;
 

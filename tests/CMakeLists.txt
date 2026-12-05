@@ -61,6 +61,22 @@ endforeach(hash)
 add_test(hash-target hash-target-tests)
 add_test(unit_tests unit_tests)
 add_test(coretests coretests)
+add_executable(wallet_refresh_tests wallet_refresh_tests.cpp ../src/wallet/daemon_refresh.cpp)
+target_link_libraries(wallet_refresh_tests gtest_main ${CMAKE_THREAD_LIBS_INIT} ${Boost_LIBRARIES})
+add_test(wallet_refresh_tests wallet_refresh_tests)
+if(ENABLE_ZMQ)
+  add_executable(zmq_wallet_tests wallet_refresh_tests.cpp ../src/wallet/daemon_refresh.cpp)
+  target_compile_definitions(zmq_wallet_tests PRIVATE ENABLE_ZMQ)
+  target_link_libraries(zmq_wallet_tests zano_zmq gtest_main ${CMAKE_THREAD_LIBS_INIT})
+  add_test(zmq_wallet_tests zmq_wallet_tests)
+  add_executable(zmq_tests zmq_tests.cpp)
+  target_link_libraries(zmq_tests zano_zmq gtest_main)
+  add_test(zmq_tests zmq_tests)
+  add_executable(zmq_rpc_tests zmq_rpc_tests.cpp ../src/zmq/zmq_daemon.cpp)
+  target_link_libraries(zmq_rpc_tests zano_zmq wallet rpc currency_core crypto common gtest_main libminiupnpc-static
+    zlibstatic ethash ${CMAKE_THREAD_LIBS_INIT} ${Boost_LIBRARIES} OpenSSL::SSL OpenSSL::Crypto)
+  add_test(zmq_rpc_tests zmq_rpc_tests)
+endif()
 
 
 # set PCH for core_tests

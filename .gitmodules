@@ -11,3 +11,6 @@
 [submodule "contrib/bitcoin-secp256k1"]
 	path = contrib/bitcoin-secp256k1
 	url = https://github.com/bitcoin-core/secp256k1.git
+[submodule "contrib/zeromq"]
+	path = contrib/zeromq
+	url = https://github.com/zeromq/libzmq.git

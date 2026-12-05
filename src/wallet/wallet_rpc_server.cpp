@@ -16,6 +16,7 @@ using namespace epee;
 #include "crypto/hash.h"
 #include "wallet_rpc_server_error_codes.h"
 #include "wallet_helpers.h"
+#include "daemon_refresh.h"
 #include "wrap_service.h"
 PUSH_VS_WARNINGS
 DISABLE_VS_WARNINGS(4244)
@@ -133,7 +134,9 @@ namespace tools
   //------------------------------------------------------------------------------------------------------------------------------
   bool wallet_rpc_server::run(bool do_mint, bool offline_mode, const currency::account_public_address& miner_address)
   {
-    static const uint64_t wallet_rpc_idle_work_period_ms = 2000;
+    static const uint64_t wallet_rpc_idle_work_period_ms = 200;
+    std::unique_ptr<daemon_refresh> notifications;
+    auto next_mint = daemon_refresh::clock::now();
 
     m_do_mint = do_mint;
     if (m_do_mint)
@@ -141,27 +144,42 @@ namespace tools
 
     if (!offline_mode)
     {
-      m_net_server.add_idle_handler([this, &miner_address]() -> bool
+      notifications.reset(new daemon_refresh(m_daemon_zmq_endpoint,
+        [](const std::string& message) { LOG_PRINT_L0(message); }));
+      m_net_server.add_idle_handler([this, &miner_address, &notifications, &next_mint]() -> bool
       {
+        const auto now = daemon_refresh::clock::now();
+        const bool do_refresh = notifications->refresh_needed(now);
+        const bool do_mint = m_do_mint && now >= next_mint;
+        if (!do_refresh && !do_mint)
+          return true;
+        if (do_mint)
+          next_mint = now + std::chrono::seconds(2);
         try
         {
-          GET_WALLET();          
-          size_t blocks_fetched = 0;
-          bool received_money = false, ok = false;
-          std::atomic<bool> stop(false);
-          LOG_PRINT_L2("wallet RPC idle: refreshing...");
-          w.get_wallet()->refresh(blocks_fetched, received_money, ok, stop);
-          if (stop)
+          GET_WALLET();
+          if (do_refresh)
           {
-            LOG_PRINT_L1("wallet RPC idle: refresh failed");
-            return true;
+            size_t blocks_fetched = 0;
+            bool received_money = false, ok = false;
+            std::atomic<bool> stop(false);
+            LOG_PRINT_L2("wallet RPC idle: refresh started; wallet height=" << w.get_wallet()->get_blockchain_current_size());
+            w.get_wallet()->refresh(blocks_fetched, received_money, ok, stop);
+            if (!ok || stop)
+            {
+              LOG_PRINT_L1("wallet RPC idle: refresh failed");
+              notifications->refresh_failed();
+              return true;
+            }
+
+            bool has_related_alias_in_unconfirmed = false;
+            LOG_PRINT_L2("wallet RPC idle: scanning tx pool...");
+            w.get_wallet()->scan_tx_pool(has_related_alias_in_unconfirmed);
+            LOG_PRINT_L2("wallet RPC idle: refresh completed; blocks fetched=" << blocks_fetched <<
+              " wallet height=" << w.get_wallet()->get_blockchain_current_size());
           }
 
-          bool has_related_alias_in_unconfirmed = false;
-          LOG_PRINT_L2("wallet RPC idle: scanning tx pool...");
-          w.get_wallet()->scan_tx_pool(has_related_alias_in_unconfirmed);
-
-          if (m_do_mint)
+          if (do_mint)
           {
             LOG_PRINT_L2("wallet RPC idle: trying to do PoS iteration...");
             w.get_wallet()->try_mint_pos(miner_address);
@@ -181,14 +199,17 @@ namespace tools
         }
         catch (error::no_connection_to_daemon&)
         {
+          notifications->refresh_failed();
           LOG_PRINT_RED("no connection to the daemon", LOG_LEVEL_0);
         }
         catch (std::exception& e)
         {
+          notifications->refresh_failed();
           LOG_ERROR("exeption caught in wallet_rpc_server::idle_handler: " << e.what());
         }
         catch (...)
         {
+          notifications->refresh_failed();
           LOG_ERROR("unknown exeption caught in wallet_rpc_server::idle_handler");
         }
 

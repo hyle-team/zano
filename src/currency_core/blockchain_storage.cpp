@@ -8572,6 +8572,8 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
 //------------------------------------------------------------------
 void blockchain_storage::on_block_added(const block_extended_info& bei, const crypto::hash& id, const std::list<crypto::key_image>& bsk)
 {
+  if (m_block_notify)
+    m_notification_blocks.push_back(bei.bl);
   update_next_comulative_size_limit();
   m_timestamps_median_cache.clear();
   m_tx_pool.on_blockchain_inc(bei.height, id, bsk);
@@ -8586,6 +8588,8 @@ void blockchain_storage::on_block_added(const block_extended_info& bei, const cr
 //------------------------------------------------------------------
 void blockchain_storage::on_block_removed(const block_extended_info& bei)
 {
+  if (!m_notification_blocks.empty() && get_block_hash(m_notification_blocks.back()) == get_block_hash(bei.bl))
+    m_notification_blocks.pop_back();
   m_tx_pool.on_blockchain_dec(m_db_blocks.size() - 1, get_top_block_id());
   m_timestamps_median_cache.clear();
   update_targetdata_cache_on_block_removed(bei);
@@ -8737,6 +8741,7 @@ bool blockchain_storage::add_new_block(const block& bl, block_verification_conte
     //block bl = bl_;
     crypto::hash id = get_block_hash(bl);
     CRITICAL_REGION_LOCAL(m_tx_pool);
+    m_notification_blocks.clear();
     //CRITICAL_REGION_LOCAL1(m_read_lock);
     if (have_block(id))
     {
@@ -8773,6 +8778,8 @@ bool blockchain_storage::add_new_block(const block& bl, block_verification_conte
       db_tx_ptr->commit_transaction();
       CHECK_AND_ASSERT_MES(validate_blockchain_prev_links(), false, "EPIC FAIL! 2");
       m_tx_pool.on_finalize_db_transaction();
+      if (bvc.m_added_to_main_chain && m_block_notify && !m_notification_blocks.empty())
+        m_block_notify(m_notification_blocks);
       return r;
       //never relay alternative blocks
     }
@@ -8800,6 +8807,8 @@ bool blockchain_storage::add_new_block(const block& bl, block_verification_conte
     CHECK_AND_ASSERT_MES(validate_blockchain_prev_links(), false, "EPIC FAIL! 3");
     m_tx_pool.on_finalize_db_transaction();
     if (m_event_handler) m_event_handler->on_complete_events();
+    if (bvc.m_added_to_main_chain && m_block_notify && !m_notification_blocks.empty())
+      m_block_notify(m_notification_blocks);
 
     return res;
   }

@@ -418,7 +418,11 @@ namespace tools
     void init(const std::string& daemon_address = "http://localhost:8080");
     bool deinit();
 
-    void stop() { m_stop.store(true, std::memory_order_relaxed); }
+    void stop()
+    {
+      m_stop.store(true, std::memory_order_relaxed);
+      m_core_proxy->cancel_pending_requests();
+    }
     void reset_creation_time(uint64_t timestamp);
 
     void reset_connection_addr(const std::string& daemon_address);

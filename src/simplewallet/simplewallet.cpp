@@ -29,6 +29,8 @@
 #include "common/general_purpose_commands_defs.h"
 #include "common/mnemonic-encoding.h"
 #include "wallet/wallet_helpers.h"
+#include "wallet/daemon_refresh.h"
+#include "wallet/core_default_rpc_proxy.h"
 
 
 
@@ -125,9 +127,13 @@ namespace
   const command_line::arg_descriptor<std::string>   arg_generate_new_auditable_wallet  ("generate-new-auditable-wallet", "Generate new auditable wallet and store it to <arg>", "");
   const command_line::arg_descriptor<std::string>   arg_daemon_address  ("daemon-address", "Use daemon instance at <host>:<port>", "");
   const command_line::arg_descriptor<std::string>   arg_daemon_host  ("daemon-host", "Use daemon instance at host <arg> instead of localhost", "");
+  const command_line::arg_descriptor<std::string>   arg_daemon_zmq_pub("daemon-zmq-pub", "Daemon ZMQ PUB endpoint (default: tcp://<daemon-host>:19113)", "");
+  const command_line::arg_descriptor<std::string>   arg_daemon_zmq_rpc("daemon-zmq-rpc", "Daemon ZMQ request/reply endpoint (default: tcp://<daemon-host>:19112)", "");
+  const command_line::arg_descriptor<std::string>   arg_daemon_transport("daemon-transport", "Daemon data transport: zmq or http (no automatic HTTP fallback)", tools::zmq_rpc_available() ? "zmq" : "http");
+  const command_line::arg_descriptor<bool>          arg_no_daemon_zmq("no-daemon-zmq", "Disable ZMQ notifications; poll using the selected daemon data transport");
   const command_line::arg_descriptor<std::string>   arg_password  ("password", "Wallet password");
   const command_line::arg_descriptor<bool>          arg_allow_weak_password  ( "allow-weak-password", "Allow setting a wallet password that doesn't meet the password policy");
-  const command_line::arg_descriptor<bool>          arg_dont_refresh  ( "no-refresh", "Do not refresh after load");
+  const command_line::arg_descriptor<bool>          arg_dont_refresh  ( "no-refresh", "Disable startup and automatic refresh in console mode");
   const command_line::arg_descriptor<bool>          arg_dont_set_date  ( "no-set-creation-date", "Do not set wallet creation date", false);
   const command_line::arg_descriptor<int>           arg_daemon_port  ("daemon-port", "Use daemon instance at port <arg> instead of default", 0);
   const command_line::arg_descriptor<bool>          arg_do_pos_mining  ( "do-pos-mining", "Do PoS mining", false);
@@ -151,6 +157,58 @@ namespace
   const command_line::arg_descriptor< std::vector<std::string> > arg_command  ("command", "");
 
   static constexpr std::string_view s_simplewallet_version_long = CURRENCY_NAME " simplewallet v" PROJECT_VERSION_LONG;
+
+  std::string daemon_zmq_endpoint(const po::variables_map& vm, const std::string& daemon_address, bool offline)
+  {
+    if (offline || command_line::get_arg(vm, arg_no_daemon_zmq))
+      return "";
+    return tools::daemon_refresh::endpoint_for_daemon(daemon_address,
+      command_line::get_arg(vm, arg_daemon_zmq_pub));
+  }
+
+  void configure_daemon_transport(const po::variables_map& vm, tools::wallet2& wallet,
+    const std::string& daemon_address, bool offline)
+  {
+    const auto mode = command_line::get_arg(vm, arg_daemon_transport);
+    if (mode != "zmq" && mode != "http")
+      throw std::invalid_argument("--daemon-transport must be zmq or http");
+    if (mode == "http" && daemon_address.compare(0, 6, "tcp://") == 0)
+      throw std::invalid_argument("HTTP transport requires an HTTP daemon address");
+    if (offline)
+      return;
+    if (mode == "zmq")
+    {
+      auto endpoint = command_line::get_arg(vm, arg_daemon_zmq_rpc);
+      if (endpoint.empty() && daemon_address.compare(0, 6, "tcp://") == 0)
+        endpoint = daemon_address;
+      endpoint = tools::daemon_refresh::endpoint_for_daemon(daemon_address, endpoint, 19112);
+      wallet.set_core_proxy(std::make_shared<tools::default_http_core_proxy>(
+        tools::make_zmq_rpc_transport(endpoint)));
+      LOG_PRINT_L0("Wallet daemon data transport: ZMQ at " << endpoint << " (HTTP fallback disabled)");
+    }
+    else
+      LOG_PRINT_L0("Wallet daemon data transport: HTTP (explicitly selected or ZMQ not compiled in)");
+  }
+
+  template<class Request, class Response>
+  bool invoke_daemon_json(tools::i_core_proxy& proxy, const std::string& uri,
+    const Request& req, Response& res)
+  {
+    std::string request, response;
+    int code = 0;
+    if (!epee::serialization::store_t_to_json(req, request))
+    {
+      LOG_ERROR("Cannot encode daemon command: " << uri);
+      return false;
+    }
+    if (!proxy.call_COMMAND_RPC_INVOKE(uri, request, code, response) || code != 200 ||
+        !epee::serialization::load_t_from_json(res, response))
+    {
+      LOG_ERROR("Daemon command failed: " << uri << ", response code " << code);
+      return false;
+    }
+    return true;
+  }
 
   inline std::string interpret_rpc_response(bool ok, const std::string& status)
   {
@@ -399,11 +457,12 @@ simple_wallet::simple_wallet()
 //----------------------------------------------------------------------------------------------------
 simple_wallet::~simple_wallet()
 {
+  stop_auto_refresh();
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::enable_console_logger(const std::vector<std::string> &args)
 {
-  log_space::log_singletone::add_logger(LOGGER_CONSOLE, NULL, NULL, LOG_LEVEL_0);
+  log_space::log_singletone::add_logger(LOGGER_CONSOLE, NULL, NULL, LOG_LEVEL_4);
   LOG_PRINT_L0("Console logger enabled");
   return true;
 }
@@ -573,6 +632,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     m_daemon_port = RPC_DEFAULT_PORT;
   if (m_daemon_address.empty())
     m_daemon_address = std::string("http://") + m_daemon_host + ":" + std::to_string(m_daemon_port);
+  m_daemon_zmq_endpoint = daemon_zmq_endpoint(vm, m_daemon_address, m_offline_mode);
 
   tools::password_container pwd_container;
   if (command_line::has_arg(vm, arg_password))
@@ -666,6 +726,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     if (!process_ki_restoration())
       return false;
   }
+  configure_daemon_transport(vm, *m_wallet, m_daemon_address, m_offline_mode);
   process_wallet_command_line_params(vm, *m_wallet, false);
 
   m_wallet->init(m_daemon_address);
@@ -702,6 +763,7 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::deinit()
 {
+  stop_auto_refresh();
   if (!m_wallet.get())
     return true;
 
@@ -1023,7 +1085,7 @@ bool simple_wallet::start_mining(const std::vector<std::string>& args)
   }
 
   COMMAND_RPC_START_MINING::response res;
-  bool r = net_utils::invoke_http_json_remote_command2(m_daemon_address + "/start_mining", req, res, m_http_client);
+  bool r = invoke_daemon_json(*m_wallet->get_core_proxy(), "/start_mining", req, res);
   std::string err = interpret_rpc_response(r, res.status);
   if (err.empty())
     success_msg_writer() << "Mining started in daemon";
@@ -1039,7 +1101,7 @@ bool simple_wallet::stop_mining(const std::vector<std::string>& args)
 
   COMMAND_RPC_STOP_MINING::request req;
   COMMAND_RPC_STOP_MINING::response res;
-  bool r = net_utils::invoke_http_json_remote_command2(m_daemon_address + "/stop_mining", req, res, m_http_client);
+  bool r = invoke_daemon_json(*m_wallet->get_core_proxy(), "/stop_mining", req, res);
   std::string err = interpret_rpc_response(r, res.status);
   if (err.empty())
     success_msg_writer() << "Mining stopped in daemon";
@@ -1051,7 +1113,8 @@ bool simple_wallet::stop_mining(const std::vector<std::string>& args)
 //----------------------------------------------------------------------------------------------------
 void simple_wallet::on_new_block(uint64_t height, const currency::block& block)
 {
-  m_refresh_progress_reporter.update(height, false);
+  if (!m_background_refresh)
+    m_refresh_progress_reporter.update(height, false);
 }
 //----------------------------------------------------------------------------------------------------
 std::string print_money_trailing_zeros_replaced_with_spaces(uint64_t amount, size_t decimal_point = CURRENCY_DISPLAY_DECIMAL_POINT)
@@ -1137,7 +1200,8 @@ void simple_wallet::on_transfer2(const tools::wallet_public::wallet_transfer_inf
     }
   }
 
-  m_refresh_progress_reporter.update(wti.height, true);
+  if (!m_background_refresh)
+    m_refresh_progress_reporter.update(wti.height, true);
 }
 //----------------------------------------------------------------------------------------------------
 void simple_wallet::on_message(i_wallet2_callback::message_severity severity, const std::string& m)
@@ -1760,9 +1824,9 @@ bool simple_wallet::show_payments(const std::vector<std::string> &args)
 //------------------------------------------------------------------------------------------------------------------
 uint64_t simple_wallet::get_daemon_blockchain_height(std::string& err)
 {
-  COMMAND_RPC_GET_HEIGHT::request req{};
-  COMMAND_RPC_GET_HEIGHT::response res{};
-  bool r = net_utils::invoke_http_json_remote_command2(m_daemon_address + "/getheight", req, res, m_http_client);
+  COMMAND_RPC_GET_INFO::request req{};
+  COMMAND_RPC_GET_INFO::response res{};
+  bool r = m_wallet->get_core_proxy()->call_COMMAND_RPC_GET_INFO(req, res);
   err = interpret_rpc_response(r, res.status);
   return res.height;
 }
@@ -1771,7 +1835,7 @@ bool simple_wallet::is_freeze_period_active(std::string& err)
 {
   COMMAND_RPC_GET_INFO::request req{};
   COMMAND_RPC_GET_INFO::response res{};
-  bool r = net_utils::invoke_http_json_remote_command2(m_daemon_address + "/getinfo", req, res, m_http_client);
+  bool r = m_wallet->get_core_proxy()->call_COMMAND_RPC_GET_INFO(req, res);
   err = interpret_rpc_response(r, res.status);
   return res.pre_hf_tx_freeze_period_active;
 }
@@ -2206,13 +2270,88 @@ bool simple_wallet::run()
     prompt = "[" CURRENCY_NAME_BASE " WO wallet " + addr_start + "]: ";
   else
     prompt = "[" CURRENCY_NAME_BASE " wallet " + addr_start + "]: ";
-  return m_cmd_binder.run_handling(prompt, "");
+  if (!m_offline_mode && m_do_refresh_after_load)
+    m_refresh_thread = std::thread(&simple_wallet::auto_refresh, this);
+  auto stop_refresh = misc_utils::create_scope_leave_handler([this] { stop_auto_refresh(); });
+  return m_console_handler.run([this](const std::string& command) {
+    std::lock_guard<std::mutex> lock(m_wallet_mutex);
+    return m_cmd_binder.process_command_str(command);
+  }, prompt, "");
 }
 //----------------------------------------------------------------------------------------------------
 void simple_wallet::stop()
 {
-  m_cmd_binder.stop_handling();
-  m_wallet->stop();
+  m_auto_refresh_stop.store(true);
+  m_refresh_cancel.store(true);
+  m_refresh_wakeup.notify_all();
+  m_console_handler.stop();
+  if (m_wallet)
+    m_wallet->stop();
+}
+//----------------------------------------------------------------------------------------------------
+void simple_wallet::stop_auto_refresh()
+{
+  m_auto_refresh_stop.store(true);
+  m_refresh_cancel.store(true);
+  m_refresh_wakeup.notify_all();
+  if (m_wallet)
+    m_wallet->stop();
+  if (m_refresh_thread.joinable())
+    m_refresh_thread.join();
+}
+//----------------------------------------------------------------------------------------------------
+void simple_wallet::auto_refresh()
+{
+  try
+  {
+    tools::daemon_refresh notifications(m_daemon_zmq_endpoint,
+      [](const std::string& message) { LOG_PRINT_L0(message); });
+    while (!m_auto_refresh_stop.load())
+    {
+      {
+        std::unique_lock<std::mutex> lock(m_wallet_mutex, std::try_to_lock);
+        if (lock.owns_lock() && !m_auto_refresh_stop.load() && notifications.refresh_needed())
+        {
+          m_background_refresh = true;
+          auto clear_background = misc_utils::create_scope_leave_handler([this] { m_background_refresh = false; });
+          try
+          {
+            size_t blocks_fetched = 0;
+            bool received_money = false;
+            m_refresh_cancel.store(false);
+            if (m_auto_refresh_stop.load())
+              break;
+            LOG_PRINT_L2("Automatic wallet refresh started; wallet height=" << m_wallet->get_blockchain_current_size());
+            m_wallet->refresh(blocks_fetched, received_money, m_refresh_cancel);
+            if (m_refresh_cancel.load() && !m_auto_refresh_stop.load())
+            {
+              LOG_PRINT_L1("Automatic wallet refresh interrupted; retrying after two seconds");
+              notifications.refresh_failed();
+            }
+            if (!m_auto_refresh_stop.load() && !m_refresh_cancel.load())
+            {
+              bool has_related_alias = false;
+              m_wallet->scan_tx_pool(has_related_alias);
+              LOG_PRINT_L2("Automatic wallet refresh completed; blocks fetched=" << blocks_fetched <<
+                " wallet height=" << m_wallet->get_blockchain_current_size());
+            }
+          }
+          catch (const std::exception& e)
+          {
+            LOG_ERROR("Automatic wallet refresh failed: " << e.what());
+            notifications.refresh_failed();
+          }
+        }
+      }
+      std::unique_lock<std::mutex> wait_lock(m_refresh_wait_mutex);
+      m_refresh_wakeup.wait_for(wait_lock, std::chrono::milliseconds(200),
+        [this] { return m_auto_refresh_stop.load(); });
+    }
+  }
+  catch (const std::exception& e)
+  {
+    LOG_ERROR("Automatic wallet refresh stopped: " << e.what() << "; use the refresh command");
+  }
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::print_address(const std::vector<std::string> &args/* = std::vector<std::string>()*/)
@@ -2285,6 +2424,7 @@ bool simple_wallet::resync_wallet(const std::vector<std::string> &args/* = std::
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::process_command(const std::vector<std::string> &args)
 {
+  std::lock_guard<std::mutex> lock(m_wallet_mutex);
   return m_cmd_binder.process_command_vec(args);
 }
 //----------------------------------------------------------------------------------------------------
@@ -3807,6 +3947,10 @@ int main(int argc, char* argv[])
   command_line::add_arg(desc_params, arg_daemon_address);
   command_line::add_arg(desc_params, arg_daemon_host);
   command_line::add_arg(desc_params, arg_daemon_port);
+  command_line::add_arg(desc_params, arg_daemon_zmq_pub);
+  command_line::add_arg(desc_params, arg_daemon_zmq_rpc);
+  command_line::add_arg(desc_params, arg_daemon_transport);
+  command_line::add_arg(desc_params, arg_no_daemon_zmq);
   command_line::add_arg(desc_params, arg_command);
   //command_line::add_arg(desc_params, arg_log_level);
   command_line::add_arg(desc_params, arg_dont_refresh);
@@ -4033,6 +4177,7 @@ int main(int argc, char* argv[])
       try
       {
         LOG_PRINT_L0("Initializing wallet...");
+        configure_daemon_transport(vm, wal, daemon_address, offline_mode);
         process_wallet_command_line_params(vm, wal);
         wal.init(daemon_address);
         display_vote_info(wal);
@@ -4110,7 +4255,9 @@ int main(int argc, char* argv[])
 #endif
     }
 
-    tools::signal_handler::install([&wrpc/*, &wal*/ /* TODO(unassigned): use? */] {
+    wrpc.set_daemon_zmq_endpoint(daemon_zmq_endpoint(vm, daemon_address, offline_mode));
+    tools::signal_handler::install([&wrpc, &wal] {
+      wal.stop();
       wrpc.send_stop_signal();
     });
     LOG_PRINT_L0("Starting wallet rpc server");
