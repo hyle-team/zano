@@ -7,6 +7,9 @@
 #include "storages/portable_storage_template_helper.h"
 #include "wallet/bare_outputs_snapshot.h"
 
+#include <array>
+#include <set>
+
 using namespace currency;
 
 static void add_flags_to_all_destination_entries(const uint64_t flags, std::vector<currency::tx_destination_entry>& destinations)
@@ -1132,6 +1135,11 @@ bool hardfork_4_pos_decoy_transition::core_proxy::call_COMMAND_RPC_GET_RANDOM_OU
 {
   m_called = true;
   m_request = req;
+  if (m_use_fixed_response)
+  {
+    rsp = m_response;
+    return true;
+  }
   const bool result = m_delegate->call_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4(req, rsp);
   m_response = rsp;
   return result;
@@ -1393,7 +1401,10 @@ bool hardfork_4_pos_decoy_transition::c1(currency::core& c, size_t ev_index, con
   // must also be able to fall back to the mature PoW coinbase outputs.
   miner_wlt->refresh();
   transaction regular_tx{};
-  miner_wlt->transfer(TESTS_DEFAULT_FEE, m_accounts[ALICE_ACC_IDX].get_public_address(), regular_tx);
+  constexpr size_t decoy_count = CURRENCY_HF4_MANDATORY_DECOY_SET_SIZE;
+  const std::vector<tx_destination_entry> destinations(decoy_count,
+    tx_destination_entry(TESTS_DEFAULT_FEE, m_accounts[ALICE_ACC_IDX].get_public_address()));
+  miner_wlt->transfer(destinations, 0, 0, TESTS_DEFAULT_FEE, {}, {}, regular_tx);
   CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
   size_t zc_inputs = 0;
   for (const auto& input : regular_tx.vin)
@@ -1409,5 +1420,180 @@ bool hardfork_4_pos_decoy_transition::c1(currency::core& c, size_t ev_index, con
 
   CHECK_AND_ASSERT_MES(mine_next_pow_block_in_playtime(m_accounts[MINER_ACC_IDX].get_public_address(), c), false, "cannot mine regular transition transaction");
   CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+
+  // use fixed pools of mature outputs from the test chain
+  const uint64_t mixed_block_height = bcs.get_top_block_height();
+  for (size_t i = 0; i < CURRENCY_HF4_MANDATORY_MIN_COINAGE; ++i)
+    CHECK_AND_ASSERT_MES(mine_next_pow_block_in_playtime(m_accounts[MINER_ACC_IDX].get_public_address(), c),
+      false, "cannot mature the mixed candidate pool");
+  miner_wlt->refresh();
+
+  bool mixed_stake_found = false;
+  miner_wlt->enumerate_transfers([&](uint64_t, const tools::transfer_details& td) -> bool
+  {
+    if (td.is_zc() && td.is_native_coin() && !td.is_spent()
+      && td.m_ptx_wallet_info->m_block_height <= mixed_block_height
+      && is_coinbase(td.m_ptx_wallet_info->m_tx))
+    {
+      stake_td = td;
+      mixed_stake_found = true;
+      return false;
+    }
+    return true;
+  });
+  CHECK_AND_ASSERT_MES(mixed_stake_found, false, "cannot find an unspent ZC stake for the mixed pool");
+  const tx_out_zarcanum& mixed_stake_out = boost::get<tx_out_zarcanum>(stake_td.output());
+
+  auto fixed_proxy = std::make_shared<core_proxy>(m_core_proxy);
+  fixed_proxy->m_use_fixed_response = true;
+  fixed_proxy->m_response.status = API_RETURN_CODE_OK;
+  auto& blocks = fixed_proxy->m_response.blocks_batches.emplace_back().blocks;
+  size_t coinbase_candidates = 0;
+  std::set<uint64_t> ordinary_candidate_indices;
+  for (uint64_t height = HF4_TRANSITION_FIRST_HEIGHT; height <= mixed_block_height; ++height)
+  {
+    auto& block_outs = blocks.emplace_back();
+    block_outs.block_height = height;
+    CHECK_AND_ASSERT_MES(bcs.collect_all_outs_in_block(0, height, block_outs.outs),
+      false, "cannot collect candidates for mixed PoS fixture at height " << height);
+    for (const auto& out : block_outs.outs)
+    {
+      if (out.global_amount_index == stake_td.m_global_output_index)
+        continue;
+      if (out.flags & RANDOM_OUTPUTS_FOR_AMOUNTS_FLAGS_COINBASE)
+        ++coinbase_candidates;
+      else
+        ordinary_candidate_indices.insert(out.global_amount_index);
+    }
+  }
+  const size_t ordinary_candidates = ordinary_candidate_indices.size();
+  CHECK_AND_ASSERT_MES(coinbase_candidates >= decoy_count && ordinary_candidates >= decoy_count, false,
+    "PoS fixture needs two full pools, got " << coinbase_candidates << " coinbase and " << ordinary_candidates << " ordinary candidates");
+
+  random_state_test_restorer random_restorer;
+  random_restorer.reset_random(519);
+  miner_wlt->set_core_proxy(fixed_proxy);
+  constexpr size_t samples = 1024;
+  size_t ordinary_decoys_total = 0;
+  std::array<size_t, 4> ordinary_histogram{};
+  for (size_t i = 0; i < samples; ++i)
+  {
+    txin_zc_input stake_input{};
+    std::vector<COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry> decoys;
+    std::vector<crypto::CLSAG_GGXXG_input_ref_t> ring;
+    uint64_t secret_index = 0;
+    CHECK_AND_ASSERT_MES(miner_wlt->prepare_pos_zc_input_and_ring(stake_td, mixed_stake_out, stake_input, decoys, ring, secret_index),
+      false, "wallet could not assemble a PoS ring from two full pools");
+    CHECK_AND_ASSERT_EQ(decoys.size(), decoy_count + 1);
+    CHECK_AND_ASSERT_EQ(stake_input.key_offsets.size(), decoy_count + 1);
+    CHECK_AND_ASSERT_MES(secret_index < decoys.size(), false, "real stake index is outside the ring");
+    CHECK_AND_ASSERT_EQ(decoys[secret_index].global_amount_index, stake_td.m_global_output_index);
+    size_t ordinary_decoys = 0;
+    for (size_t index = 0; index < decoys.size(); ++index)
+      if (index != secret_index && !(decoys[index].flags & RANDOM_OUTPUTS_FOR_AMOUNTS_FLAGS_COINBASE))
+        ++ordinary_decoys;
+    ordinary_decoys_total += ordinary_decoys;
+    ++ordinary_histogram[std::min<size_t>(ordinary_decoys, 3)];
+  }
+  miner_wlt->set_core_proxy(m_core_proxy);
+  constexpr size_t total_decoys = samples * decoy_count;
+  const size_t coinbase_decoys_total = total_decoys - ordinary_decoys_total;
+  const double ordinary_pct = 100.0 * ordinary_decoys_total / total_decoys;
+  LOG_PRINT_L3("DECOY_TEST_COMPOSITION case=staking sample=wallet_preparation rings=" << samples
+    << " decoys_per_ring=" << decoy_count << " total_decoys=" << total_decoys
+    << " coinbase_decoys=" << coinbase_decoys_total << " ordinary_decoys=" << ordinary_decoys_total
+    << " expected_coinbase_pct=95 expected_ordinary_pct=5"
+    << " actual_coinbase_pct=" << 100.0 * coinbase_decoys_total / total_decoys
+    << " actual_ordinary_pct=" << ordinary_pct
+    << " available_coinbase=" << coinbase_candidates << " available_ordinary=" << ordinary_candidates);
+  LOG_PRINT_L3("DECOY_TEST_STATS test=hardfork_4_pos_decoy_transition case=mixed_pools mode=pos"
+    << " opposite_class=ordinary rings=" << samples << " decoys_per_ring=" << decoy_count
+    << " coinbase_candidates=" << coinbase_candidates << " ordinary_candidates=" << ordinary_candidates
+    << " opposite_decoys_total=" << ordinary_decoys_total
+    << " opposite_pct=" << ordinary_pct << " expected_opposite_pct=5"
+    << " opposite_per_ring=" << static_cast<double>(ordinary_decoys_total) / samples << " seed=519"
+    << " rings_0=" << ordinary_histogram[0] << " rings_1=" << ordinary_histogram[1]
+    << " rings_2=" << ordinary_histogram[2] << " rings_3plus=" << ordinary_histogram[3]);
+  CHECK_AND_ASSERT_MES(ordinary_histogram[2] + ordinary_histogram[3] != 0, false,
+    "PoS never selected more than one ordinary decoy with two full pools");
+  CHECK_AND_ASSERT_MES(ordinary_pct >= 4 && ordinary_pct <= 6, false,
+    "PoS selected " << ordinary_pct << "% ordinary decoys, expected about 5%");
+
+  // stake Alice's regular payment so the return has no MINED_TRANSFER flag
+  auto alice_wlt = init_playtime_test_wallet(events, c, ALICE_ACC_IDX);
+  alice_wlt->refresh();
+  const uint64_t top_before_alice_pos = bcs.get_top_block_height();
+  size_t pos_entries_count = 0;
+  CHECK_AND_ASSERT_MES(mine_next_pos_block_in_playtime_with_wallet(*alice_wlt, m_accounts[ALICE_ACC_IDX].get_public_address(), pos_entries_count),
+    false, "Alice could not mint a PoS block with her ordinary payment; eligible stakes: " << pos_entries_count);
+  CHECK_AND_ASSERT_EQ(bcs.get_top_block_height(), top_before_alice_pos + 1);
+  block alice_pos_block{};
+  CHECK_AND_ASSERT_MES(bcs.get_top_block(alice_pos_block) && is_pos_block(alice_pos_block), false, "expected Alice's PoS block");
+  const auto& alice_miner_tx = alice_pos_block.miner_tx;
+  CHECK_AND_ASSERT_MES(is_coinbase(alice_miner_tx), false, "expected a miner transaction for Alice's stake return");
+  CHECK_AND_ASSERT_EQ(alice_miner_tx.vout.size(), 1);
+  CHECK_AND_ASSERT_MES(alice_miner_tx.vout.front().type() == typeid(tx_out_zarcanum), false, "expected a ZC stake return");
+
+  CHECK_AND_ASSERT_MES(mine_next_pow_blocks_in_playtime(m_accounts[MINER_ACC_IDX].get_public_address(), c, CURRENCY_MINED_MONEY_UNLOCK_WINDOW),
+    false, "cannot mature Alice's stake return");
+  alice_wlt->refresh();
+  const auto return_tx_hash = get_transaction_hash(alice_miner_tx);
+  uint64_t return_tid = UINT64_MAX;
+  tools::transfer_details returned_stake{};
+  alice_wlt->enumerate_transfers([&](uint64_t tid, const tools::transfer_details& td)
+  {
+    if (td.tx_hash() != return_tx_hash)
+      return true;
+    return_tid = tid;
+    returned_stake = td;
+    return false;
+  });
+  CHECK_AND_ASSERT_MES(return_tid != UINT64_MAX && returned_stake.is_zc() && returned_stake.is_native_coin(), false, "cannot find Alice's ZC stake return");
+  CHECK_AND_ASSERT_MES(!(returned_stake.m_flags & WALLET_TRANSFER_DETAIL_FLAG_MINED_TRANSFER), false, "stake return unexpectedly carries MINED_TRANSFER");
+  CHECK_AND_ASSERT_MES(returned_stake.is_spendable() && alice_wlt->is_transfer_unlocked(returned_stake), false, "stake return is not available for a regular payment");
+  CHECK_AND_ASSERT_EQ(returned_stake.m_internal_output_index, 0);
+  std::vector<uint64_t> return_output_indices;
+  CHECK_AND_ASSERT_MES(bcs.get_tx_outputs_gindexs(return_tx_hash, return_output_indices), false, "cannot resolve Alice's stake return index");
+  CHECK_AND_ASSERT_EQ(return_output_indices.size(), 1);
+  CHECK_AND_ASSERT_EQ(returned_stake.m_global_output_index, return_output_indices.front());
+
+  alice_wlt->set_core_proxy(fixed_proxy);
+  constexpr size_t stake_return_samples = 32;
+  for (uint64_t seed = 0; seed < stake_return_samples; ++seed)
+  {
+    random_restorer.reset_random(seed);
+    fixed_proxy->m_called = false;
+    alice_wlt->set_tids_to_be_only_used_in_the_next_transfer({return_tid});
+    auto params = alice_wlt->get_default_construct_tx_param();
+    params.dsts.emplace_back(COIN / 4, m_accounts[MINER_ACC_IDX].get_public_address(), native_coin_asset_id);
+    finalize_tx_param ftp{};
+    ftp.tx_version = get_tx_version_and_hardfork_id(alice_wlt->get_top_block_height() + 1, m_hardforks, ftp.tx_hardfork_id);
+    CHECK_AND_ASSERT_MES(alice_wlt->prepare_transaction(params, ftp), false, "cannot prepare a regular spend of the stake return");
+    CHECK_AND_ASSERT_MES(fixed_proxy->m_called, false, "stake-return spend did not request decoys");
+    CHECK_AND_ASSERT_EQ(fixed_proxy->m_request.look_up_strategy, std::string(LOOK_UP_STRATEGY_REGULAR_TX));
+    CHECK_AND_ASSERT_EQ(ftp.selected_transfers.size(), 1);
+    CHECK_AND_ASSERT_EQ(ftp.selected_transfers.front(), return_tid);
+    CHECK_AND_ASSERT_EQ(ftp.sources.size(), 1);
+    const auto& source = ftp.sources.front();
+    CHECK_AND_ASSERT_EQ(source.outputs.size(), decoy_count + 1);
+    CHECK_AND_ASSERT_MES(source.is_zc() && source.real_output < source.outputs.size(), false, "expected a prepared ZC stake-return source");
+    CHECK_AND_ASSERT_EQ(source.real_out_tx_key, get_tx_pub_key_from_extra(alice_miner_tx));
+    CHECK_AND_ASSERT_EQ(source.real_output_in_tx_index, returned_stake.m_internal_output_index);
+    for (size_t i = 0; i < source.outputs.size(); ++i)
+    {
+      const auto* index = boost::get<uint64_t>(&source.outputs[i].out_reference);
+      CHECK_AND_ASSERT_MES(index, false, "expected an absolute ZC output index");
+      if (i == source.real_output)
+        CHECK_AND_ASSERT_EQ(*index, returned_stake.m_global_output_index);
+      else
+        CHECK_AND_ASSERT_MES(ordinary_candidate_indices.count(*index), false, "stake-return spend selected a coinbase decoy with a full ordinary pool, seed " << seed);
+    }
+  }
+  alice_wlt->set_core_proxy(m_core_proxy);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+  LOG_PRINT_L3("DECOY_TEST_STATS test=hardfork_4_pos_decoy_transition case=pos_stake_return"
+    << " rings=" << stake_return_samples << " decoys_per_ring=" << decoy_count
+    << " coinbase_decoys_total=0 ordinary_decoys_total=" << stake_return_samples * decoy_count
+    << " mined_transfer_flag=0");
   return true;
 }

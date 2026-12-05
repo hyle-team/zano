@@ -6,8 +6,182 @@
 
 #include "chaingen.h"
 #include "get_random_outs.h"
+#include "random_helper.h"
+#include "wallet/decoy_selection.h"
+
+#include <array>
+#include <unordered_set>
+
+// call the wallet picker directly with test pools
+namespace tools
+{
+  void pick_decoys_from_pools(std::vector<currency::COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry>& coinbase_candidates,
+    std::vector<currency::COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry>& noncb_candidates,
+    size_t wanted_decoys_count, uint64_t real_gindex, decoy_selection_generator::dist_kind mode,
+    std::vector<currency::COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry>& decoy_storage_out, bool allow_rand_opposite);
+}
 
 using namespace currency;
+
+wallet_decoy_pool_selection::wallet_decoy_pool_selection()
+{
+  REGISTER_CALLBACK_METHOD(wallet_decoy_pool_selection, check_selection);
+}
+
+bool wallet_decoy_pool_selection::generate(std::vector<test_event_entry>& events) const
+{
+  GENERATE_ACCOUNT(miner_account);
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_account, test_core_time::get_time());
+  DO_CALLBACK(events, "check_selection");
+  return true;
+}
+
+bool wallet_decoy_pool_selection::check_selection(currency::core&, size_t, const std::vector<test_event_entry>&)
+{
+  using out_entry = COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry;
+  using dist_kind = decoy_selection_generator::dist_kind;
+  constexpr size_t decoy_count = CURRENCY_HF4_MANDATORY_DECOY_SET_SIZE;
+  constexpr uint64_t real_gindex = 1;
+  constexpr uint64_t first_coinbase = 2;
+  constexpr uint64_t first_noncb = first_coinbase + decoy_count;
+
+  auto make_pool = [](uint64_t first_index, size_t count, bool coinbase) -> std::vector<out_entry>
+  {
+    std::vector<out_entry> pool;
+    for (size_t i = 0; i < count; ++i)
+    {
+      out_entry entry{};
+      entry.global_amount_index = first_index + i;
+      if (coinbase)
+        entry.flags = RANDOM_OUTPUTS_FOR_AMOUNTS_FLAGS_COINBASE;
+      pool.push_back(entry);
+    }
+    return pool;
+  };
+
+  auto select = [&](dist_kind mode, bool allow_rand_opposite, size_t coinbase_count, size_t noncb_count,
+                    size_t& picked_opposite) -> bool
+  {
+    auto coinbase = make_pool(first_coinbase, coinbase_count, true);
+    auto noncb = make_pool(first_noncb, noncb_count, false);
+
+    // include duplicates and the real output to check they get skipped
+    if (!coinbase.empty())
+    {
+      const auto duplicate = coinbase.front();
+      coinbase.push_back(duplicate);
+    }
+    if (!noncb.empty())
+    {
+      const auto duplicate = noncb.front();
+      noncb.push_back(duplicate);
+    }
+    out_entry real{};
+    real.global_amount_index = real_gindex;
+    real.flags = RANDOM_OUTPUTS_FOR_AMOUNTS_FLAGS_COINBASE;
+    coinbase.push_back(real);
+
+    std::vector<out_entry> decoys;
+    tools::pick_decoys_from_pools(coinbase, noncb, decoy_count, real_gindex, mode, decoys, allow_rand_opposite);
+    CHECK_AND_ASSERT_EQ(decoys.size(), std::min(decoy_count, coinbase_count + noncb_count));
+
+    std::unordered_set<uint64_t> seen{real_gindex};
+    picked_opposite = 0;
+    for (const auto& decoy : decoys)
+    {
+      const uint64_t index = decoy.global_amount_index;
+      CHECK_AND_ASSERT_MES(seen.insert(index).second, false, "selector returned the real output or a duplicate: " << index);
+      const bool is_coinbase = (decoy.flags & RANDOM_OUTPUTS_FOR_AMOUNTS_FLAGS_COINBASE) != 0;
+      const bool valid_index = is_coinbase
+        ? index >= first_coinbase && index < first_coinbase + coinbase_count
+        : index >= first_noncb && index < first_noncb + noncb_count;
+      CHECK_AND_ASSERT_MES(valid_index, false, "selector returned a candidate outside its pool: " << index);
+      if (is_coinbase != (mode == dist_kind::coinbase))
+        ++picked_opposite;
+    }
+    return true;
+  };
+
+  random_state_test_restorer random_restorer;
+  random_restorer.reset_random(517);
+  size_t picked_opposite = 0;
+  size_t disabled_opposite_total = 0;
+  constexpr size_t disabled_samples = 128;
+  for (size_t i = 0; i < disabled_samples; ++i)
+  {
+    CHECK_AND_ASSERT_MES(select(dist_kind::regular, false, decoy_count, decoy_count, picked_opposite),
+      false, "selection for a coinbase-funded transfer failed");
+    disabled_opposite_total += picked_opposite;
+  }
+  LOG_PRINT_L3("DECOY_TEST_STATS test=wallet_decoy_pool_selection case=reward_full_pools mode=regular"
+    << " selections=" << disabled_samples << " decoys_per_selection=" << decoy_count
+    << " coinbase_candidates=" << decoy_count << " ordinary_candidates=" << decoy_count
+    << " coinbase_decoys_total=" << disabled_opposite_total << " random_mixing=0 seed=517");
+  CHECK_AND_ASSERT_EQ(disabled_opposite_total, 0);
+
+  auto check_case = [&](const char* name, dist_kind mode, bool allow_rand_opposite,
+                        size_t coinbase_count, size_t ordinary_count, size_t expected_opposite) -> bool
+  {
+    CHECK_AND_ASSERT_MES(select(mode, allow_rand_opposite, coinbase_count, ordinary_count, picked_opposite),
+      false, "selection failed for " << name);
+    LOG_PRINT_L3("DECOY_TEST_STATS test=wallet_decoy_pool_selection case=" << name
+      << " mode=" << (mode == dist_kind::regular ? "regular" : "pos")
+      << " opposite_class=" << (mode == dist_kind::regular ? "coinbase" : "ordinary")
+      << " coinbase_candidates=" << coinbase_count << " ordinary_candidates=" << ordinary_count
+      << " requested_decoys=" << decoy_count << " selected_decoys=" << std::min(decoy_count, coinbase_count + ordinary_count)
+      << " opposite_decoys=" << picked_opposite << " expected_opposite_decoys=" << expected_opposite
+      << " random_mixing=" << allow_rand_opposite);
+    CHECK_AND_ASSERT_EQ(picked_opposite, expected_opposite);
+    return true;
+  };
+  CHECK_AND_ASSERT_MES(check_case("reward_fallback", dist_kind::regular, false, decoy_count, decoy_count - 1, 1),
+    false, "selection with one missing ordinary candidate failed");
+  CHECK_AND_ASSERT_MES(check_case("pos_short_preferred", dist_kind::coinbase, true, decoy_count - 1, 1, 1),
+    false, "PoS selection with one missing preferred candidate failed");
+  CHECK_AND_ASSERT_MES(check_case("empty_opposite", dist_kind::regular, true, 0, decoy_count, 0),
+    false, "selection with no eligible opposite candidates failed");
+  CHECK_AND_ASSERT_MES(check_case("both_pools_exhausted", dist_kind::regular, false, 4, decoy_count - 5, 4),
+    false, "selection with both pools exhausted failed");
+
+  constexpr size_t samples = 16384;
+  for (auto mode : {dist_kind::regular, dist_kind::coinbase})
+  {
+    random_restorer.reset_random(518);
+    size_t opposite_total = 0;
+    std::array<size_t, 4> opposite_histogram{};
+    for (size_t i = 0; i < samples; ++i)
+    {
+      CHECK_AND_ASSERT_MES(select(mode, true, decoy_count, decoy_count, picked_opposite),
+        false, "selection with two full pools failed");
+      opposite_total += picked_opposite;
+      ++opposite_histogram[std::min<size_t>(picked_opposite, 3)];
+    }
+
+    // allow some slack for different shuffle implementations
+    const double mean = static_cast<double>(opposite_total) / samples;
+    const double zero_share = static_cast<double>(opposite_histogram[0]) / samples;
+    const double multiple_share = static_cast<double>(opposite_histogram[2] + opposite_histogram[3]) / samples;
+    LOG_PRINT_L3("DECOY_TEST_STATS test=wallet_decoy_pool_selection case=full_pools"
+      << " mode=" << (mode == dist_kind::regular ? "regular" : "pos")
+      << " opposite_class=" << (mode == dist_kind::regular ? "coinbase" : "ordinary")
+      << " rings=" << samples << " decoys_per_ring=" << decoy_count
+      << " coinbase_candidates=" << decoy_count << " ordinary_candidates=" << decoy_count
+      << " opposite_decoys_total=" << opposite_total
+      << " opposite_pct=" << 100.0 * mean / decoy_count << " expected_opposite_pct=5"
+      << " opposite_per_ring=" << mean << " seed=518"
+      << " rings_0=" << opposite_histogram[0] << " rings_1=" << opposite_histogram[1]
+      << " rings_2=" << opposite_histogram[2] << " rings_3plus=" << opposite_histogram[3]);
+    CHECK_AND_ASSERT_MES(mean >= 0.65 && mean <= 0.85, false,
+      "wrong opposite decoy mean in mode " << static_cast<int>(mode) << ": " << mean);
+    CHECK_AND_ASSERT_MES(zero_share >= 0.41 && zero_share <= 0.52, false,
+      "wrong share of rings without opposite decoys in mode " << static_cast<int>(mode) << ": " << zero_share);
+    CHECK_AND_ASSERT_MES(multiple_share >= 0.13 && multiple_share <= 0.22, false,
+      "wrong share of rings with multiple opposite decoys in mode " << static_cast<int>(mode) << ": " << multiple_share);
+  }
+  return true;
+}
+
+//------------------------------------------------------------------------------
 
 get_random_outs_test::get_random_outs_test()
   : m_amount(0)
