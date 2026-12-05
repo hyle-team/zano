@@ -1117,12 +1117,14 @@ namespace currency
     tx_local.proofs_witness.clear();
 
     std::stringstream ss;
-    binary_archive<true> ba(ss);
-    bool r = ::serialization::serialize(ba, tx_local);
     static_assert(sizeof(CRYPTO_HDS_TX_PROOFS_WITNESS) == 32, "hash domain separation tag must be 32 bytes long (31 chars + \\0)");
     ss.write(CRYPTO_HDS_TX_PROOFS_WITNESS, sizeof(CRYPTO_HDS_TX_PROOFS_WITNESS));
+
+    if (!t_serializable_object_to_stream(tx_local, ss))
+      return false;
+    
     h = currency::get_blob_hash(ss.str());
-    return r;
+    return true;
   }
   //---------------------------------------------------------------------------------
   bool generate_transacion_proofs_witness(transaction& tx, const tx_generation_context& ctx)
@@ -1145,18 +1147,14 @@ namespace currency
       return false;
     }
 
-    crypto::public_key tx_public_key_local = tx_public_key;
-    if(tx_public_key_local == currency::null_pkey)
-    {
-      if(!crypto::secret_key_to_public_key(tx_secret_key, tx_public_key_local))
-      {
-        LOG_ERROR("Failed to get call secret_key_to_public_key witness");
-        return false;
-      }
-    }
-
     tx.proofs_witness.resize(1);
-    if(!crypto::generate_schnorr_sig(h, tx_public_key_local, tx_secret_key, tx.proofs_witness.back()))
+    bool r = false;
+    if (tx_public_key != currency::null_pkey)
+      r = crypto::generate_schnorr_sig(h, tx_public_key, tx_secret_key, tx.proofs_witness.back());
+    else
+      r = crypto::generate_schnorr_sig(h, tx_secret_key, tx.proofs_witness.back());
+    
+    if (!r)
     {
       LOG_ERROR("Failed to generate schnorr signature for proofs witness");
       return false;

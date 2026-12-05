@@ -323,7 +323,7 @@ TEST(tx_proofs_witness, full_hash_without_witness_is_calculated)
   const std::string tag(CRYPTO_HDS_TX_PROOFS_WITNESS, sizeof(CRYPTO_HDS_TX_PROOFS_WITNESS));
   ASSERT_EQ(tag.size(), 32u);
   ASSERT_EQ(tag.back(), '\0');
-  ASSERT_EQ(h, get_blob_hash(t_serializable_object_to_blob(tx_no_witness) + tag));
+  ASSERT_EQ(h, get_blob_hash(tag + t_serializable_object_to_blob(tx_no_witness)));
   ASSERT_NE(h, get_object_hash(tx_no_witness)); // not the bare blob hash
 
   // another tx gives another hash
