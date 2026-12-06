@@ -5428,7 +5428,8 @@ bool wallet2::prepare_pos_zc_input_and_ring(const transfer_details& td, const cu
       coinbase_candidates, noncb_candidates
     );
 
-    pick_decoys_from_pools(coinbase_candidates, noncb_candidates, required_decoys_count, td.m_global_output_index, decoy_selection_generator::dist_kind::coinbase, decoy_storage, true);
+    const bool allow_rand_opposite = currency::is_coinbase(td.m_ptx_wallet_info->m_tx);
+    pick_decoys_from_pools(coinbase_candidates, noncb_candidates, required_decoys_count, td.m_global_output_index, decoy_selection_generator::dist_kind::coinbase, decoy_storage, allow_rand_opposite);
 
     WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(decoy_storage.size() == required_decoys_count, "for PoS stake got less decoys than required: picked=" << decoy_storage.size() << " < " << required_decoys_count << " (coinbase_candidates=" << coinbase_candidates.size() << ", noncb_pool=" << noncb_candidates.size() << ")");
 
