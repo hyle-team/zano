@@ -397,6 +397,7 @@ gen_alias_strange_data::gen_alias_strange_data()
 {
   m_alice.generate();
   REGISTER_CALLBACK_METHOD(gen_alias_strange_data, check_alias_changed);
+  REGISTER_CALLBACK_METHOD(gen_alias_strange_data, check_alias_entry_limits);
 }
 
 bool gen_alias_strange_data::generate(std::vector<test_event_entry>& events) const
@@ -437,19 +438,24 @@ bool gen_alias_strange_data::generate(std::vector<test_event_entry>& events) con
   tx_list.clear();
   ai = AUTO_VAL_INIT(ai);
   ai.m_alias = std::string(255, 'x');
-  ai.m_text_comment = std::string(255, 'c');
+  // 170 three-byte UTF-8 characters plus two ASCII characters: 512 bytes.
+  for (size_t i = 0; i < 170; ++i)
+    ai.m_text_comment += "\xe7\x95\x8c";
+  ai.m_text_comment += "ab";
   ai.m_address = m_alice.get_public_address();
   ai.m_view_key.push_back(m_alice.get_keys().view_secret_key);
   r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  DO_CALLBACK(events, "check_alias_entry_limits");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
 
   tx_list.clear();
-  ai.m_text_comment = std::string(255, '\0');
+  ai.m_text_comment = std::string(512, '\0');
   r = sign_extra_alias_entry(ai, m_alice.get_public_address().spend_public_key, m_alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
   r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  DO_CALLBACK(events, "check_alias_entry_limits");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3, miner_acc, tx_list);
 
   return true;
@@ -462,6 +468,32 @@ bool gen_alias_strange_data::check_alias_changed(currency::core& c, size_t ev_in
   CHECK_AND_ASSERT_MES(r, false, "get_alias_info failed");
   CHECK_AND_ASSERT_MES(ai.m_address.spend_public_key == null_pkey && ai.m_address.view_public_key == null_pkey, false, "alias didn't change");
 
+  return true;
+}
+
+bool gen_alias_strange_data::check_alias_entry_limits(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
+{
+  transaction tx = boost::get<transaction>(events.at(ev_index - 1));
+  auto* alias = get_type_in_variant_container<extra_alias_entry>(tx.extra);
+  CHECK_AND_ASSERT_MES(alias, false, "expected alias entry");
+  const auto& bcs = c.get_blockchain_storage();
+  const bool hf8_active = bcs.is_hardfork_active(ZANO_HARDFORK_08);
+  auto valid_terms = [&]() {
+    blockchain_storage::transaction_verification_context tvc{};
+    return bcs.validate_tx_for_hardfork_specific_terms(tx, get_transaction_hash(tx), tvc);
+  };
+
+  CHECK_AND_ASSERT_EQ(alias->m_text_comment.size(), 512);
+  CHECK_AND_ASSERT_MES(valid_terms(), false, "512-byte alias comment rejected");
+  alias->m_text_comment.push_back('c');
+  CHECK_AND_ASSERT_MES(valid_terms() == !hf8_active, false, "unexpected result for a 513-byte alias comment");
+  alias->m_text_comment.pop_back();
+
+  alias->m_view_key.resize(2);
+  CHECK_AND_ASSERT_MES(valid_terms() == !hf8_active, false, "unexpected result for two alias view keys");
+  alias->m_view_key.resize(1);
+  alias->m_sign.resize(2);
+  CHECK_AND_ASSERT_MES(valid_terms() == !hf8_active, false, "unexpected result for two alias signatures");
   return true;
 }
 

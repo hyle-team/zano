@@ -6194,6 +6194,8 @@ void wallet2::request_alias_registration(currency::extra_alias_entry& ai, curren
     throw std::runtime_error(std::string("wrong alias characters: ") + ai.m_alias);
   }
 
+  WLT_THROW_IF_FALSE_WALLET_EX_MES(ai.m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, error::wallet_error_with_rpc_code, "Alias comment exceeds " << ALIAS_COMMENT_MAX_SIZE_BYTES << " bytes", WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT);
+
   if (ai.m_alias.size() < ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED)
   {
     if (authority_key == currency::null_skey)
@@ -6553,6 +6555,8 @@ bool wallet2::daemon_get_asset_info(const crypto::public_key& asset_id, currency
 //----------------------------------------------------------------------------------------------------
 void wallet2::request_alias_update(currency::extra_alias_entry& ai, currency::transaction& res_tx, uint64_t fee)
 {
+  WLT_THROW_IF_FALSE_WALLET_EX_MES(ai.m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, error::wallet_error_with_rpc_code, "Alias comment exceeds " << ALIAS_COMMENT_MAX_SIZE_BYTES << " bytes", WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT);
+
   COMMAND_RPC_GET_ALIAS_DETAILS::request req;
   req.alias = ai.m_alias;
   COMMAND_RPC_GET_ALIAS_DETAILS::response rsp = AUTO_VAL_INIT(rsp);
