@@ -21,6 +21,7 @@
 #include "../core_tests/random_helper.h"
 #include "crypto_torsion_elements.h"
 #include "crypto/eth_signature.h"
+#include "crypto/pq.h"
 #include "crypto/sha512.h"
 
 using namespace crypto;
@@ -2198,6 +2199,94 @@ TEST(crypto, eth_signature_basics)
   ASSERT_TRUE(verify_fixed(n / 2));
   ASSERT_FALSE(verify_fixed(n / 2 + 1));
   ASSERT_FALSE(verify_fixed(n - 1));
+
+  return true;
+}
+
+TEST(crypto, slh_dsa_basics)
+{
+  hash m = hash_helper_t::h("Stateless, hash-based, and in no hurry at all");
+  hash m2 = hash_helper_t::h("Shor walks into a hypertree and finds nothing to factor");
+
+  // NIST ACVP SLH-DSA-keyGen-FIPS205, SLH-DSA-SHAKE-128s (tgId 2, tcId 11..20); seed = skSeed | skPrf | pkSeed
+  // https://github.com/usnistgov/ACVP-Server/blob/c719d09ba78c58c8a2083f0967c23fafb2e088bc/gen-val/json-files/SLH-DSA-keyGen-FIPS205/internalProjection.json
+  static const struct { const char* seed; const char* pk; } keygen_vectors[] = {
+    { "c13b555bad20c172b8702e3089583b24be3132e870df144768c86f9cf7c0300554196874e067b61054299203378df038", "54196874e067b61054299203378df038c4745d9ca27f6a09ca30b1e66f77c406" },
+    { "e46617d0efd338b61ee4c785e21b97bca1677141c204708773e33ed48982b00f16b9a7c3fe77024008ac57a7ae0e22cc", "16b9a7c3fe77024008ac57a7ae0e22cc8a4acacc1b510f54e516daa3be26acb3" },
+    { "2e65e6c66b7937a5e7687c042bbf4d757a34a2b9d9d006bb401f6ad7f7f9b7213e4df0ef60fda92a03138060d3abc4f7", "3e4df0ef60fda92a03138060d3abc4f716cc2f5e929ad42acd094fcfd77d8505" },
+    { "b97b5f7c16a7e6c5a0c4255fbfeaaf490d53de902ebbf38049bc4dbb6eaa079e3797a3cebb55b22c0183263c0d4bf424", "3797a3cebb55b22c0183263c0d4bf42470ff8d44deff4c1bd7fd5b656ec9df51" },
+    { "085d906c789fab15b0a7ea942ad7cc9bfae5bf4faf233de9975772e107d9c72e2fd548df073e90cb3d53f93ada1a2dcc", "2fd548df073e90cb3d53f93ada1a2dcc5dc3ae9a745a2fb1039ad779b911efb0" },
+    { "a0e4d1f4e1cf9260ee6226b9eeec13bce8bcbfd232e451b25cda062e62049977d4e395d6bcbc14b63be73cb6ebdef6d2", "d4e395d6bcbc14b63be73cb6ebdef6d259d5c446a70afbf7e1942424254e61c4" },
+    { "33860f506332723aeb8655a293515a2f78946fb4f427534220ee3bb3b53d69e34f6cddcaac2418685fae819c1424722e", "4f6cddcaac2418685fae819c1424722e05f9c9acbeb820018365744138f13f90" },
+    { "d3d4b9f6311e86a67a1f5085ee77b298b28df07c7c65e1808f3257d6b2aeb63e5ebebebebbdd49f0b8b844d557a11873", "5ebebebebbdd49f0b8b844d557a11873689a5f09bbf89a60437e807f53384c3c" },
+    { "21dc20686f069c1bc0bdc4a1d01dce764c63cf1d87cfa4e29177917271dd576a94e575e9e660147092b8eb75f40ab600", "94e575e9e660147092b8eb75f40ab600f682b70093bff5bf872c7591ce7909da" },
+    { "5dd890cf1b9af9dd52cc7d2aaa39797513bd1d1805b6f9c094685fe99c07c30c3d41b6ffdf240620cfd4ad08d585d24d", "3d41b6ffdf240620cfd4ad08d585d24d37b62db7924899081c0e15d0d43e7a3b" },
+  };
+
+  slh_dsa_seed seed{};
+  slh_dsa_secret_key sk{}, sk2{};
+  slh_dsa_public_key pk{}, pk2{};
+  for(const auto& v : keygen_vectors)
+  {
+    ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(v.seed, seed));
+    ASSERT_TRUE(generate_slh_dsa_keypair_from_seed(seed, sk, pk));
+    ASSERT_EQ(epee::string_tools::pod_to_hex(pk), v.pk);
+    ASSERT_EQ(epee::string_tools::pod_to_hex(sk), std::string(v.seed, 64) + v.pk); // sk = skSeed | skPrf | pkSeed | pkRoot
+  }
+
+  ASSERT_TRUE(generate_slh_dsa_keypair_from_seed(seed, sk2, pk2));
+  ASSERT_EQ(epee::string_tools::pod_to_hex(sk2), epee::string_tools::pod_to_hex(sk));
+  ASSERT_EQ(epee::string_tools::pod_to_hex(pk2), epee::string_tools::pod_to_hex(pk));
+
+  {
+    random_state_test_restorer rstr;
+    random_state_test_restorer::reset_random(0);
+    ASSERT_TRUE(generate_slh_dsa_keypair(sk, pk));
+    random_state_test_restorer::reset_random(0);
+    ASSERT_TRUE(generate_slh_dsa_keypair(sk2, pk2));
+    ASSERT_EQ(epee::string_tools::pod_to_hex(pk2), epee::string_tools::pod_to_hex(pk));
+  }
+
+  ASSERT_TRUE(generate_slh_dsa_keypair(sk2, pk2));
+  ASSERT_NEQ(epee::string_tools::pod_to_hex(pk2), epee::string_tools::pod_to_hex(pk));
+
+  slh_dsa_signature sig{};
+  ASSERT_TRUE(generate_slh_dsa_signature(m, sk, sig));
+  ASSERT_TRUE(verify_slh_dsa_signature(m, pk, sig));
+
+  ASSERT_FALSE(verify_slh_dsa_signature(m2, pk, sig));
+  ASSERT_FALSE(verify_slh_dsa_signature(m, pk2, sig));
+  ASSERT_FALSE(verify_slh_dsa_signature(m, slh_dsa_public_key{}, sig));
+  ASSERT_FALSE(verify_slh_dsa_signature(m, pk, slh_dsa_signature{}));
+
+  slh_dsa_signature bad_sig{};
+  for(size_t j = 0; j < sizeof sig.data; ++j)
+  {
+    bad_sig = sig;
+    bad_sig.data[j] ^= 1 + (rand() % 254); // xor with a number from [1; 255] to make sure this byte will change
+    ASSERT_FALSE(verify_slh_dsa_signature(m, pk, bad_sig));
+  }
+
+  for(size_t j = 0; j < sizeof pk.data; ++j)
+  {
+    slh_dsa_public_key bad_pk = pk;
+    bad_pk.data[j] ^= 1 + (rand() % 254);
+    ASSERT_FALSE(verify_slh_dsa_signature(m, bad_pk, sig));
+  }
+
+  slh_dsa_signature sig2{};
+  for(size_t j : { 0, 32, 48 }) // SK.seed, PK.seed, PK.root: the pairwise check must reject the key
+  {
+    slh_dsa_secret_key bad_sk = sk;
+    bad_sk.data[j] ^= 1;
+    ASSERT_FALSE(generate_slh_dsa_signature(m, bad_sk, sig2));
+  }
+
+  // SK.prf only feeds the randomizer R, so a corrupted one goes unnoticed and still gives a valid signature
+  slh_dsa_secret_key bad_prf_sk = sk;
+  bad_prf_sk.data[16] ^= 1;
+  ASSERT_TRUE(generate_slh_dsa_signature(m, bad_prf_sk, sig2));
+  ASSERT_TRUE(verify_slh_dsa_signature(m, pk, sig2));
 
   return true;
 }
