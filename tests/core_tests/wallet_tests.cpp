@@ -2081,6 +2081,7 @@ bool gen_wallet_alias_via_special_wallet_funcs::c1(currency::core& c, size_t ev_
   extra_alias_entry ai = AUTO_VAL_INIT(ai);
   ai.m_alias = "alicealice";
   ai.m_address = m_accounts[ALICE_ACC_IDX].get_public_address();
+  ai.m_text_comment.assign(ALIAS_COMMENT_MAX_SIZE_BYTES, 'r');
   transaction res_tx = AUTO_VAL_INIT(res_tx);
   alice_wlt->request_alias_registration(ai, res_tx, TESTS_DEFAULT_FEE); // use 0 reward for alias so wallet calculate the correct reward by its own
 
@@ -2115,7 +2116,7 @@ bool gen_wallet_alias_via_special_wallet_funcs::c1(currency::core& c, size_t ev_
   alice_wlt->refresh(blocks_fetched, received_money, atomic_false);
   CHECK_AND_ASSERT_MES(blocks_fetched == 2, false, "Incorrect numbers of blocks fetched");
 
-  ai.m_text_comment = "Update!";
+  ai.m_text_comment.assign(ALIAS_COMMENT_MAX_SIZE_BYTES, 'u');
   ai.m_address = m_accounts[MINER_ACC_IDX].get_public_address();
   alice_wlt->request_alias_update(ai, res_tx, TESTS_DEFAULT_FEE);
 
