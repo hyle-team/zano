@@ -2328,7 +2328,9 @@ namespace currency
     struct request
     {
       std::string tx_blob;
-      crypto::hash tx_id;
+      crypto::hash tx_id = currency::null_hash;
+      crypto::secret_key tx_secret_key = currency::null_skey;
+      
 
       std::optional<crypto::eth_signature>          opt_ecdsa_signature;
       std::optional<crypto::eddsa_signature>        opt_eddsa_signature;
@@ -2337,6 +2339,7 @@ namespace currency
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE_BLOB_AS_HEX_STRING(tx_blob)                      DOC_DSCR("Hex representation of the transaction blob to sign.") DOC_EXMP("0100000001...") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(tx_id)                         DOC_DSCR("Actual hash of the transaction.") DOC_EXMP("a6e8da986858e6825fce7a192097e6afae4e889cabe853a9c29b964985b23da8") DOC_END
+        KV_SERIALIZE_POD_AS_HEX_STRING(tx_secret_key)                 DOC_DSCR("Secret key of the transaction, as returned by the create call. Required since HF8.") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(opt_ecdsa_signature)           DOC_DSCR("ECDSA (Ethereum) signature of hash_to_sign by the current owner.") DOC_EXMP("b1c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(opt_eddsa_signature)           DOC_DSCR("EdDSA (Solana) signature of hash_to_sign by the current owner.") DOC_EXMP("dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(opt_custom_schnorr_signature)  DOC_DSCR("Schnorr signature of hash_to_sign by the current owner.") DOC_EXMP("b1c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01") DOC_END
@@ -2404,6 +2407,7 @@ namespace currency
     {
       std::string tx_blob;
       crypto::hash tx_id;
+      crypto::secret_key tx_secret_key = currency::null_skey;
 
       std::optional<crypto::eth_signature>          opt_transfer_ecdsa_signature;
       std::optional<crypto::eddsa_signature>        opt_transfer_eddsa_signature;
@@ -2416,6 +2420,7 @@ namespace currency
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE_BLOB_AS_HEX_STRING(tx_blob)                                    DOC_DSCR("Hex representation of the unsigned transaction blob from gateway_create_owner_change.") DOC_EXMP("0100000001...") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(tx_id)                                       DOC_DSCR("Actual hash of the transaction.") DOC_EXMP("a6e8da986858e6825fce7a192097e6afae4e889cabe853a9c29b964985b23da8") DOC_END
+        KV_SERIALIZE_POD_AS_HEX_STRING(tx_secret_key)                               DOC_DSCR("Secret key of the transaction, as returned by the create call. Required since HF8.") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(opt_transfer_ecdsa_signature)                DOC_DSCR("ECDSA (Ethereum) signature of hash_to_sign_transfer by the current owner.") DOC_EXMP("b1c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(opt_transfer_eddsa_signature)                DOC_DSCR("EdDSA (Solana) signature of hash_to_sign_transfer by the current owner.") DOC_EXMP("dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b58909351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(opt_transfer_custom_schnorr_signature)       DOC_DSCR("Schnorr signature of hash_to_sign_transfer by the current owner.") DOC_EXMP("b1c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef01") DOC_END

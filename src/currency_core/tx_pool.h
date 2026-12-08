@@ -176,7 +176,7 @@ namespace currency
     bool is_valid_contract_finalization_tx(const transaction &tx)const;
     void store_db_solo_options_values();
     bool is_transaction_ready_to_go(tx_details& txd, const crypto::hash& id)const;
-    bool validate_alias_info(const transaction& tx, bool is_in_block)const;
+    bool validate_alias_info(const crypto::hash& tx_id, const transaction& tx, bool is_in_block)const;
     bool get_key_images_and_nonces_from_tx_pool(key_image_cache& key_images, gw_nonce_cache& gw_nonces) const;
     bool check_is_taken(const crypto::hash& id) const;
     void set_taken(const crypto::hash& id);

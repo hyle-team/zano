@@ -1284,12 +1284,14 @@ bool block_template_and_invalid_tx_proofs::generate(std::vector<test_event_entry
   for (bad_proof_kind bpk : kinds)
   {
     currency::transaction bad_tx{};
-    std::vector<currency::tx_destination_entry> dsts;
-    dsts.emplace_back(MK_TEST_COINS(10 + i), miner_acc.get_public_address());
-    r = construct_tx_to_key(m_hardforks, events, bad_tx, blk_1r, bob_acc, dsts);
+    crypto::secret_key bad_tx_secret_key{};
+    r = construct_tx_to_key(m_hardforks, events, bad_tx, blk_1r, bob_acc, miner_acc, MK_TEST_COINS(10 + i), TESTS_DEFAULT_FEE, 0, bad_tx_secret_key);
     CHECK_AND_ASSERT_MES(r, false, "construct_tx_to_key(bad) failed");
     r = corrupt_tx_proof(bad_tx, bpk, m_good_tx);
     CHECK_AND_ASSERT_MES(r, false, "corrupt_tx_proof failed for variant " << get_bad_proof_kind_name(bpk));
+    // proofs are covered by the tx proofs witness (HF8+): seal the tx again, so that the bad proof is the only thing wrong with it
+    r = generate_transacion_proofs_witness(bad_tx, bad_tx_secret_key);
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed for variant " << get_bad_proof_kind_name(bpk));
     m_bad_txs.emplace_back(static_cast<uint64_t>(bpk), bad_tx);
     ++i;
   }

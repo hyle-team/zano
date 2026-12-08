@@ -4495,11 +4495,14 @@ bool wallet2::get_utxo_distribution(std::unordered_map<crypto::public_key, std::
   return false;
 }
 //----------------------------------------------------------------------------------------------------
-void wallet2::submit_externally_signed_asset_tx_impl(const finalized_tx& ft, const transaction& tx, bool unlock_transfers_on_fail, transaction& result_tx, bool& transfers_unlocked)
+void wallet2::submit_externally_signed_asset_tx_impl(const finalized_tx& ft, transaction& tx, bool unlock_transfers_on_fail, transaction& result_tx, bool& transfers_unlocked)
 {
   // foolproof
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(ft.ftp.spend_pub_key == m_account.get_keys().account_address.spend_public_key, "The given tx was created in a different wallet, keys missmatch, tx hash: " << ft.tx_id);
-
+  
+  
+  bool r = generate_transacion_proofs_witness(tx, ft.one_time_key);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "Failed to create witness in submit_externally_signed_asset_tx_impl: " << ft.tx_id);
   try
   {
     send_transaction_to_network(tx);
@@ -5673,6 +5676,9 @@ bool wallet2::prepare_and_sign_pos_block(const mining_context& cxt, uint64_t ful
   r = generate_tx_balance_proof(miner_tx_id, miner_tx_tgc, full_block_reward, b.miner_tx);
   WLT_CHECK_AND_ASSERT_MES(r, false, "generate_tx_balance_proof failed");
 
+  r = generate_transacion_proofs_witness(b.miner_tx, miner_tx_tgc);
+  WLT_CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  
   // the following line are for debugging when necessary -- sowle
   //err = 0;
   //r = crypto::zarcanum_verify_proof(hash_for_zarcanum_sig, cxt.kernel_hash, ring, cxt.last_pow_block_id_hashed, cxt.sk.kimage, cxt.basic_diff, sig, &err);
@@ -6196,13 +6202,16 @@ void wallet2::request_alias_registration(currency::extra_alias_entry& ai, curren
 
   WLT_THROW_IF_FALSE_WALLET_EX_MES(ai.m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, error::wallet_error_with_rpc_code, "Alias comment exceeds " << ALIAS_COMMENT_MAX_SIZE_BYTES << " bytes", WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT);
 
+  size_t tx_hardfork_id = 0;
+  get_current_tx_version_and_hardfork_id(tx_hardfork_id);
+
   if (ai.m_alias.size() < ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED)
   {
     if (authority_key == currency::null_skey)
     {
-      throw std::runtime_error(std::string("Short aliases is not allowed without authority key: ") + ALIAS_SHORT_NAMES_VALIDATION_PUB_KEY);
+      throw std::runtime_error(std::string("Short aliases are not allowed without authority key: ") + ALIAS_SHORT_NAMES_VALIDATION_PUB_KEY);
     }
-    crypto::public_key authority_pub = AUTO_VAL_INIT(authority_pub);
+    crypto::public_key authority_pub{};
     bool r = crypto::secret_key_to_public_key(authority_key, authority_pub);
     CHECK_AND_ASSERT_THROW_MES(r, "Failed to generate pub key from secrete authority key");
 
@@ -6210,21 +6219,27 @@ void wallet2::request_alias_registration(currency::extra_alias_entry& ai, curren
     {
       throw std::runtime_error(std::string("Short aliases is not allowed to register by this authority key"));
     }
-    r = currency::sign_extra_alias_entry(ai, authority_pub, authority_key);
+    r = currency::sign_extra_alias_entry(authority_pub, authority_key, tx_hardfork_id, ai);
     CHECK_AND_ASSERT_THROW_MES(r, "Failed to sign alias update");
-    WLT_LOG_L2("Generated update alias info: " << ENDL
-      << "alias: " << ai.m_alias << ENDL
-      << "signature: " << currency::print_t_array(ai.m_sign) << ENDL
-      << "signed(owner) pub key: " << m_account.get_keys().account_address.spend_public_key << ENDL
-      << "to address: " << get_account_address_as_str(ai.m_address) << ENDL
-      << "sign_buff_hash: " << currency::get_sign_buff_hash_for_alias_update(ai)
+    WLT_LOG_L2("Generated alias registration request: " << ENDL
+      << "  alias:          " << ai.m_alias << ENDL
+      << "  owner pub key:  " << m_account.get_keys().account_address.spend_public_key << ENDL
+      << "  to address:     " << get_account_address_as_str(ai.m_address)
     );
+
+    m_events_dispatcher.SUBSCIRBE_EVENT<wde_construct_tx_before_proofs_witness>([&](const wde_construct_tx_before_proofs_witness& wde){
+      bool r = generate_alias_operation_proof(true, wde.tx_id, authority_key, ai, wde.tx);
+      CHECK_AND_ASSERT_THROW_MES(r, "generate_alias_operation_proof failed");
+    });
   }
+
+  auto slh = epee::misc_utils::create_scope_leave_handler([&](){ m_events_dispatcher.UNSUBSCRIBE_EVENT<wde_construct_tx_before_proofs_witness>(); });
 
   if (!reward)
   {
     reward = get_alias_cost(ai.m_alias);
   }
+
 
   std::vector<currency::tx_destination_entry> destinations;
   std::vector<currency::extra_v> extra;
@@ -6557,16 +6572,15 @@ void wallet2::request_alias_update(currency::extra_alias_entry& ai, currency::tr
 {
   WLT_THROW_IF_FALSE_WALLET_EX_MES(ai.m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, error::wallet_error_with_rpc_code, "Alias comment exceeds " << ALIAS_COMMENT_MAX_SIZE_BYTES << " bytes", WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT);
 
-  COMMAND_RPC_GET_ALIAS_DETAILS::request req;
+  COMMAND_RPC_GET_ALIAS_DETAILS::request req{};
   req.alias = ai.m_alias;
-  COMMAND_RPC_GET_ALIAS_DETAILS::response rsp = AUTO_VAL_INIT(rsp);
+  COMMAND_RPC_GET_ALIAS_DETAILS::response rsp{};
   bool r = m_core_proxy->call_COMMAND_RPC_GET_ALIAS_DETAILS(req, rsp);
   CHECK_AND_ASSERT_THROW_MES(r, "Failed to call_COMMAND_RPC_GET_ALIAS_DETAILS");
-
   CHECK_AND_ASSERT_THROW_MES(rsp.status == API_RETURN_CODE_OK, "call_COMMAND_RPC_GET_ALIAS_DETAILS response: " << rsp.status);
 
 
-  currency::account_public_address addr = AUTO_VAL_INIT(addr);
+  currency::account_public_address addr{};
   currency::get_account_address_from_str(addr, rsp.alias_details.address);
 
   CHECK_AND_ASSERT_THROW_MES(m_account.get_public_address().spend_public_key == addr.spend_public_key &&
@@ -6576,15 +6590,18 @@ void wallet2::request_alias_update(currency::extra_alias_entry& ai, currency::tr
   {
     throw std::runtime_error(std::string("wrong alias characters: ") + ai.m_alias);
   }
-  r = currency::sign_extra_alias_entry(ai, m_account.get_keys().account_address.spend_public_key, m_account.get_keys().spend_secret_key);
+
+  size_t tx_hardfork_id = 0;
+  get_current_tx_version_and_hardfork_id(tx_hardfork_id);
+
+  r = currency::sign_extra_alias_entry(m_account.get_keys().account_address.spend_public_key, m_account.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_THROW_MES(r, "Failed to sign alias update");
-  WLT_LOG_L2("Generated update alias info: " << ENDL
-    << "alias: " << ai.m_alias << ENDL
-    << "signature: " << currency::print_t_array(ai.m_sign) << ENDL
-    << "signed(owner) pub key: " << m_account.get_keys().account_address.spend_public_key << ENDL
-    << "transfered to address: " << get_account_address_as_str(ai.m_address) << ENDL
-    << "sign_buff_hash: " << currency::get_sign_buff_hash_for_alias_update(ai)
-  );
+
+  m_events_dispatcher.SUBSCIRBE_EVENT<wde_construct_tx_before_proofs_witness>([&](const wde_construct_tx_before_proofs_witness& wde){
+    bool r = generate_alias_operation_proof(false, wde.tx_id, m_account.get_keys().spend_secret_key, ai, wde.tx);
+    CHECK_AND_ASSERT_THROW_MES(r, "generate_alias_operation_proof failed");
+  });
+  auto slh = epee::misc_utils::create_scope_leave_handler([&](){ m_events_dispatcher.UNSUBSCRIBE_EVENT<wde_construct_tx_before_proofs_witness>(); });
 
   std::vector<currency::tx_destination_entry> destinations;
   std::vector<currency::extra_v> extra;
@@ -6593,6 +6610,13 @@ void wallet2::request_alias_update(currency::extra_alias_entry& ai, currency::tr
   push_alias_info_to_extra_according_to_hf_status(ai, extra);
 
   transfer(destinations, 0, 0, fee, extra, attachments, get_current_split_strategy(), tx_dust_policy(DEFAULT_DUST_THRESHOLD), res_tx, CURRENCY_TO_KEY_OUT_RELAXED, false);
+  
+  WLT_LOG_L2("Generated update alias info: " << ENDL
+    << "  alias:                  " << ai.m_alias << ENDL
+    << "  signed (owner) pub key: " << m_account.get_keys().account_address.spend_public_key << ENDL
+    << "  transfered to address:  " << get_account_address_as_str(ai.m_address) << ENDL
+    << "  sig/proof:              " << get_alias_sign_or_proof_as_str(res_tx)
+  );
 }
 //----------------------------------------------------------------------------------------------------
 bool wallet2::check_available_sources(std::list<uint64_t>& amounts)

@@ -45,3 +45,10 @@ struct wde_construct_tx_before_prefix_hash_sealing
 {
   currency::transaction* tx;
 };
+
+
+struct wde_construct_tx_before_proofs_witness
+{
+  const crypto::hash& tx_id;
+  currency::transaction& tx;
+};

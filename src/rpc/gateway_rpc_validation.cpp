@@ -246,6 +246,13 @@ namespace currency
     {
       if (!prevalidate_transaction(tx, tx_blob, tx_id, blockchain, error))
         return false;
+
+      if(!verify_transacion_proofs_witness(tx))
+      {
+        error = "Transaction witness proof validation failed";
+        return false;
+      }
+
       if (!blockchain.check_tx_inputs(tx, tx_id))
       {
         error = "Transaction input validation failed";

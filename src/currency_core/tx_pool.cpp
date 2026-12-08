@@ -294,7 +294,7 @@ namespace currency
     TIME_MEASURE_FINISH_PD(validate_amount_time);
 
     TIME_MEASURE_START_PD(validate_alias_time);
-    r = from_core || validate_alias_info(tx, kept_by_block);
+    r = from_core || validate_alias_info(id, tx, kept_by_block);
     CHECK_AND_ASSERT_MES(r, false, "validate_alias_info failed");
     TIME_MEASURE_FINISH_PD(validate_alias_time);
 
@@ -390,6 +390,9 @@ namespace currency
         r = check_tx_balance(tx, id);
         CHECK_AND_ASSERT_MES_CUSTOM(r, false, { tvc.m_verification_failed = true; }, "post-HF4 tx " << id << ": balance proof is invalid");
         TIME_MEASURE_FINISH_PD(check_post_hf4_balance);
+
+        r = verify_transacion_proofs_witness(tx);
+        CHECK_AND_ASSERT_MES_CUSTOM(r, false, { tvc.m_verification_failed = true; }, "post-HF8 tx " << id << ": witness proof is invalid");
 
         r = process_type_in_variant_container_and_make_sure_its_unique<asset_descriptor_operation>(tx.extra, [&](const asset_descriptor_operation& ado) {
           asset_op_verification_context avc = { tx, id, ado, next_block_height };
@@ -570,19 +573,20 @@ namespace currency
     return true;
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::validate_alias_info(const transaction& tx, bool is_in_block) const
+  bool tx_memory_pool::validate_alias_info(const crypto::hash& tx_id, const transaction& tx, bool is_in_block) const
   {
     LOCAL_READONLY_TRANSACTION();
     extra_alias_entry eai = AUTO_VAL_INIT(eai);
 
     bool r = false;
-    bool found = handle_2_alternative_types_in_variant_container<extra_alias_entry, extra_alias_entry_old>(tx.extra, [this, &r, &tx, is_in_block](const extra_alias_entry& eai) {
+    bool found = handle_2_alternative_types_in_variant_container<extra_alias_entry, extra_alias_entry_old>(tx.extra, [this, &r, &tx, is_in_block, &tx_id](const extra_alias_entry& eai) {
       //check in blockchain
       extra_alias_entry eai2 = AUTO_VAL_INIT(eai2);
       bool already_have_alias_registered = m_blockchain.get_alias_info(eai.m_alias, eai2);
       //size_t alias_size = eai.m_alias.size();
       
-      if (!is_in_block  && !eai.m_sign.size() && already_have_alias_registered)
+      bool has_alias_update = has_alias_update_operation(tx);
+      if (!is_in_block  && !has_alias_update && already_have_alias_registered)
       {
         LOG_PRINT_L0("Alias \"" << eai.m_alias  << "\" already registered in blockchain, transaction rejected");
         r = false;
@@ -591,8 +595,7 @@ namespace currency
 
 #ifndef TESTNET
       std::string prev_alias = m_blockchain.get_alias_by_address(eai.m_address);
-      if (!is_in_block && !eai.m_sign.size() &&
-        prev_alias.size())
+      if (!is_in_block && !has_alias_update && prev_alias.size())
       {
         LOG_PRINT_L0("Address \"" << get_account_address_as_str(eai.m_address)  
           << "\" already registered with \""<< prev_alias 
@@ -617,7 +620,7 @@ namespace currency
           return false; // stop handling
         }
         //validate alias reward
-        if (!m_blockchain.prevalidate_alias_info(tx, eai))
+        if (!m_blockchain.prevalidate_alias_info(tx, eai, tx_id))
         {
           LOG_PRINT_L0("Alias \"" << eai.m_alias << "\" reward validation failed, transaction rejected");
           r = false;
@@ -1529,7 +1532,7 @@ namespace currency
       CHECK_AND_ASSERT_MES(r, false, "failed to validate transaction extra on unprocess_blockchain_tx_extra");
       if(!ei.m_alias.m_alias.empty())
       {
-        bool update_an_alias = !ei.m_alias.m_sign.empty();
+        bool update_an_alias = has_alias_update_operation(tx.second->tx);
         if((context.alias_count >= MAX_ALIAS_PER_BLOCK) ||  // IF this tx registers/updates an alias AND alias per block threshold exceeded
            (update_an_alias && context.alias_regs_exist))  // OR this tx updates an alias AND there are alias reg requests...
         {
@@ -1648,7 +1651,7 @@ namespace currency
       tx_extra_info ei = AUTO_VAL_INIT(ei);
       bool r2 = parse_and_validate_tx_extra(txv.second->tx, ei);
       CHECK_AND_ASSERT_MES(r2, false, "parse_and_validate_tx_extra failed while looking up the tx pool");
-      if(!ei.m_alias.m_alias.empty() && !ei.m_alias.m_sign.size())
+      if(!ei.m_alias.m_alias.empty() && !has_alias_update_operation(txv.second->tx))
       {
         fbt_context.alias_regs_exist = true;
         break;

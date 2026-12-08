@@ -40,10 +40,11 @@ bool put_next_block_with_alias_in_tx(const currency::hard_forks_descriptor& hf,
                                      const block& head_block, 
                                      const account_base& miner_acc, 
                                      const currency::extra_alias_entry& ai,
-                                     test_generator& generator)
+                                     test_generator& generator,
+                                     const crypto::secret_key* p_alias_proof_sk = nullptr)
 {
   std::list<currency::transaction> txs_0;
-  if (!put_alias_via_tx_to_list(hf, events, txs_0, head_block, miner_acc, ai, generator))
+  if (!put_alias_via_tx_to_list(hf, events, txs_0, head_block, miner_acc, ai, generator, p_alias_proof_sk))
     return false;
     
   MAKE_NEXT_BLOCK_TX_LIST(events, blk, head_block, miner_acc, txs_0);
@@ -75,6 +76,10 @@ bool put_next_block_with_alias_in_tx(const currency::hard_forks_descriptor& hf, 
 #define MAKE_BLOCK_WITH_ALIAS_INFO_IN_TX(EVENTS, NAME, HEAD, MINER_ACCOUNT, ALIAS_INFO) \
   block NAME; \
   put_next_block_with_alias_in_tx(m_hardforks, EVENTS, NAME, HEAD, MINER_ACCOUNT, ALIAS_INFO, generator)
+
+#define MAKE_BLOCK_WITH_ALIAS_UPDATE_IN_TX(EVENTS, NAME, HEAD, MINER_ACCOUNT, ALIAS_INFO, OWNER_ACCOUNT) \
+  block NAME; \
+  put_next_block_with_alias_in_tx(m_hardforks, EVENTS, NAME, HEAD, MINER_ACCOUNT, ALIAS_INFO, generator, &OWNER_ACCOUNT.get_keys().spend_secret_key)
 
 //------------------------------------------------------------------------------
 
@@ -165,9 +170,11 @@ bool gen_alias_tests::generate(std::vector<test_event_entry>& events) const
   ai_upd.m_alias = FIRST_ALIAS_NAME;
   ai_upd.m_address =third_acc.get_keys().account_address;
   ai_upd.m_text_comment = "changed alias haha";
-  r = sign_extra_alias_entry(ai_upd, first_acc.get_keys().account_address.spend_public_key, first_acc.get_keys().spend_secret_key);
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
+  r = sign_extra_alias_entry(first_acc.get_keys().account_address.spend_public_key, first_acc.get_keys().spend_secret_key, tx_hardfork_id, ai_upd);
   CHECK_AND_ASSERT_MES(r, false, "failed to sign update_alias");
-  MAKE_BLOCK_WITH_ALIAS_INFO_IN_TX(events, blk_6, blk_5, miner_account, ai_upd);                                       // 4N+21,N+22
+  MAKE_BLOCK_WITH_ALIAS_UPDATE_IN_TX(events, blk_6, blk_5, miner_account, ai_upd, first_acc);                          // 4N+21,N+22
   DO_CALLBACK(events, "check_alias_changed");                                                                          // 4N+23
 
   //try to make fake alias change
@@ -175,11 +182,11 @@ bool gen_alias_tests::generate(std::vector<test_event_entry>& events) const
   ai_upd_fake.m_alias = SECOND_ALIAS_NAME;
   ai_upd_fake.m_address =third_acc.get_keys().account_address;
   ai_upd_fake.m_text_comment = "changed alias haha";
-  r = sign_extra_alias_entry(ai_upd_fake, second_acc.get_keys().account_address.spend_public_key, second_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(second_acc.get_keys().account_address.spend_public_key, second_acc.get_keys().spend_secret_key, tx_hardfork_id, ai_upd_fake);
   CHECK_AND_ASSERT_MES(r, false, "failed to sign update_alias");
-  ai_upd_fake.m_text_comment = "changed alias haha - fake"; // changed text, signature became wrong
+  ai_upd_fake.m_text_comment = "changed alias haha - fake"; // changed text, signature became wrong (HF8+: the proof below is made by a wrong key)
   std::list<currency::transaction> tx_list;
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_6, miner_account, ai_upd_fake, generator);                         // 4N+24
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_6, miner_account, ai_upd_fake, generator, &third_acc.get_keys().spend_secret_key); // 4N+24
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list");
   DO_CALLBACK(events, "mark_invalid_block");                                                                           // 4N+25
   // EXPECTED: blk_7 is rejected as containing incorrect tx (wrong alias sig)
@@ -426,10 +433,12 @@ bool gen_alias_strange_data::generate(std::vector<test_event_entry>& events) con
   ai_upd.m_address.spend_public_key = null_pkey;
   ai_upd.m_address.view_public_key = null_pkey;
   ai_upd.m_text_comment = "";
-  r = sign_extra_alias_entry(ai_upd, m_alice.get_public_address().spend_public_key, m_alice.get_keys().spend_secret_key);
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
+  r = sign_extra_alias_entry(m_alice.get_public_address().spend_public_key, m_alice.get_keys().spend_secret_key, tx_hardfork_id, ai_upd);
   CHECK_AND_ASSERT_MES(r, false, "failed to sign update_alias");
 
-  MAKE_BLOCK_WITH_ALIAS_INFO_IN_TX(events, blk_2, blk_1, miner_acc, ai_upd);
+  MAKE_BLOCK_WITH_ALIAS_UPDATE_IN_TX(events, blk_2, blk_1, miner_acc, ai_upd, m_alice);
   DO_CALLBACK(events, "check_alias_changed");
 
 
@@ -450,9 +459,9 @@ bool gen_alias_strange_data::generate(std::vector<test_event_entry>& events) con
 
   tx_list.clear();
   ai.m_text_comment = std::string(512, '\0');
-  r = sign_extra_alias_entry(ai, m_alice.get_public_address().spend_public_key, m_alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(m_alice.get_public_address().spend_public_key, m_alice.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator, &m_alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   DO_CALLBACK(events, "check_alias_entry_limits");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3, miner_acc, tx_list);
@@ -589,11 +598,13 @@ bool gen_alias_same_alias_in_tx_pool::generate(std::vector<test_event_entry>& ev
   bool r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
 
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
   ai.m_address.spend_public_key = null_pkey, ai.m_address.view_public_key = null_pkey;
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
   DO_CALLBACK(events, "mark_invalid_tx"); // because tx with a duplicate alias request
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator, &miner_acc.get_keys().spend_secret_key);
   tx_list.pop_back(); // 'cause it's invalid
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
 
@@ -604,16 +615,16 @@ bool gen_alias_same_alias_in_tx_pool::generate(std::vector<test_event_entry>& ev
   // 2. add to the pool two txs: 1) update previously registered alias 2) update it once again
   tx_list.clear();
   ai.m_address.spend_public_key = miner_acc.get_public_address().spend_public_key;
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator, &miner_acc.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
 
   ai.m_text_comment = "Oops, I forgot a comment!";
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
   DO_CALLBACK(events, "mark_invalid_tx"); // because tx with a duplicate alias request
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator, &miner_acc.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   tx_list.pop_back(); // 'cause it's invalid
 
@@ -669,12 +680,14 @@ bool gen_alias_switch_and_tx_pool::generate(std::vector<test_event_entry>& event
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_1, blk_0r, miner_acc, tx_list);
 
 
-  // 2. update the alias 
+  // 2. update the alias
   tx_list.clear();
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
   ai.m_address.spend_public_key = null_pkey, ai.m_address.view_public_key = null_pkey;
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator, &miner_acc.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
 
   // add one more block to bring the tx to life (i.e. blockchain)
@@ -746,11 +759,13 @@ bool gen_alias_update_after_addr_changed::generate(std::vector<test_event_entry>
 
   // change the address to alice, while signing still by miner
   tx_list.clear();
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
   ai.m_text_comment = "upd1";
   ai.m_address = alice.get_public_address();
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai, generator, &miner_acc.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
 
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
@@ -758,9 +773,9 @@ bool gen_alias_update_after_addr_changed::generate(std::vector<test_event_entry>
   // try to update the alias on behalf of miner (should fail because it must be alice who can sign it)
   tx_list.clear();
   ai.m_text_comment = "upd2";
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai, generator, &miner_acc.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   // the next block will be rejected as invalid, as cantaining tx with invalid alias sign
   DO_CALLBACK(events, "mark_invalid_block");
@@ -773,9 +788,9 @@ bool gen_alias_update_after_addr_changed::generate(std::vector<test_event_entry>
   // try to update the alias on behalf of alice (should be ok)
   tx_list.clear();
   ai.m_address = miner_acc.get_public_address();
-  r = sign_extra_alias_entry(ai, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai, generator, &alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
 
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
@@ -783,9 +798,9 @@ bool gen_alias_update_after_addr_changed::generate(std::vector<test_event_entry>
   // try to change the alias on behalf on alice again (should fail)
   tx_list.clear();
   ai.m_text_comment = "upd3";
-  r = sign_extra_alias_entry(ai, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3, miner_acc, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3, miner_acc, ai, generator, &alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   // the next block will be rejected as invalid, as cantaining tx with invalid alias sign
   DO_CALLBACK(events, "mark_invalid_block");
@@ -880,8 +895,11 @@ bool gen_alias_blocking_update_by_invalid_tx::generate(std::vector<test_event_en
   ai = AUTO_VAL_INIT(ai);
   ai.m_alias = "sweet.name";
   ai.m_address = attacker.get_public_address();
-  ai.m_sign.push_back(invalid_signature);
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, attacker, ai, generator);
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
+  if (tx_hardfork_id < ZANO_HARDFORK_08)
+    ai.m_sign.push_back(invalid_signature);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, attacker, ai, generator, &attacker.get_keys().spend_secret_key); // HF8+: a proof made by a wrong key
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   
   // Obviously, miner can't add it to his next block, because it turns out to be invalid.
@@ -895,9 +913,9 @@ bool gen_alias_blocking_update_by_invalid_tx::generate(std::vector<test_event_en
   ai.m_alias = "sweet.name";
   ai.m_address = alice.get_public_address();
   ai.m_text_comment = "alice@mail.com";
-  r = sign_extra_alias_entry(ai, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, alice, ai, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, alice, ai, generator, &alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
   tx_list.clear();
@@ -1163,10 +1181,12 @@ bool gen_alias_too_small_reward::make_tx_reg_alias(std::vector<test_event_entry>
   ai.m_address = alias_addr;
   ai.m_view_key.push_back(miner_acc.get_keys().view_secret_key);
 
+  size_t tx_hardfork_id{};
+  uint64_t tx_version = get_tx_version_and_hardfork_id(get_block_height(prev_block), m_hardforks, tx_hardfork_id);
 
+  crypto::secret_key alias_secret_key{};
   if (alias.size() < ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED)
   {
-    crypto::secret_key alias_secret_key = AUTO_VAL_INIT(alias_secret_key);
     bool r = epee::string_tools::hex_to_pod(ALIAS_SHORT_NAMES_VALIDATION_PRIV_KEY_TESTS, alias_secret_key);
     CHECK_AND_ASSERT_THROW_MES(r, "failed to parse alias_secret_key");
 
@@ -1174,7 +1194,7 @@ bool gen_alias_too_small_reward::make_tx_reg_alias(std::vector<test_event_entry>
     r = epee::string_tools::hex_to_pod(ALIAS_SHORT_NAMES_VALIDATION_PUB_KEY_TESTS, alias_public_key);
     CHECK_AND_ASSERT_THROW_MES(r, "failed to parse alias_public_key");
 
-    r = currency::sign_extra_alias_entry(ai, alias_public_key, alias_secret_key);
+    r = currency::sign_extra_alias_entry(alias_public_key, alias_secret_key, tx_hardfork_id, ai);
     CHECK_AND_ASSERT_THROW_MES(r, "failed to sign_extra_alias_entry");
   }
 
@@ -1199,10 +1219,15 @@ bool gen_alias_too_small_reward::make_tx_reg_alias(std::vector<test_event_entry>
     destinations.push_back(tx_destination_entry(sources_amount - (alias_reward + TESTS_DEFAULT_FEE), miner_acc.get_public_address())); // change
   
   crypto::secret_key stub = AUTO_VAL_INIT(stub);
-  size_t tx_hardfork_id{};
-  uint64_t tx_version = get_tx_version_and_hardfork_id(get_block_height(prev_block), m_hardforks, tx_hardfork_id);
   r = construct_tx(miner_acc.get_keys(), sources, destinations, extra, empty_attachment, tx, tx_version, tx_hardfork_id, stub, uint64_t(0));
   CHECK_AND_ASSERT_MES(r, false, "construct_tx failed");
+  if (alias.size() < ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED)
+  {
+    r = generate_alias_operation_proof(true, get_transaction_hash(tx), alias_secret_key, ai, tx);
+    CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+    r = generate_transacion_proofs_witness(tx, stub);
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  }
   PRINT_EVENT_N_TEXT(events, "make_tx_reg_alias -> construct_tx()");
   events.push_back(tx);
 
@@ -1319,13 +1344,14 @@ bool gen_alias_switch_and_check_block_template::generate(std::vector<test_event_
   tx_list.clear();
 
   // Alice updates her alias (paid by miner in order not to confuse and mix the inputs)
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
   ai.m_text_comment = "alice@mail.com";
-  r = sign_extra_alias_entry(ai, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  std::vector<currency::extra_v> extra(1, ai);
-
-  MAKE_TX_FEE_MIX_ATTR_EXTRA(events, tx_0, miner_acc, miner_acc, 1, TESTS_DEFAULT_FEE, 0, blk_2, CURRENCY_TO_KEY_OUT_RELAXED, extra, true); // 2N+7
-  MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2, miner_acc, tx_0);                                                // 2N+8
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai, generator, &alice.get_keys().spend_secret_key); // 2N+7
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);                                         // 2N+8
 
   // split the chain
   MAKE_NEXT_BLOCK(events, blk_4, blk_1, miner_acc);                                                          // 2N+9
@@ -1507,8 +1533,10 @@ bool gen_alias_update_for_free::generate(std::vector<test_event_entry>& events) 
   tx_list.clear();
 
   // update the alias - pay nothing
+  size_t tx_hardfork_id{};
+  uint64_t tx_version = currency::get_tx_version_and_hardfork_id(get_block_height(blk_0r) + 1, generator.get_hardforks(), tx_hardfork_id);
   ai.m_text_comment = "miner@mail.com";
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
   std::vector<currency::extra_v> extra(1, ai);
 
@@ -1529,10 +1557,13 @@ bool gen_alias_update_for_free::generate(std::vector<test_event_entry>& events) 
   }
 
   transaction tx{};
-  size_t tx_hardfork_id{};
-  uint64_t tx_version = currency::get_tx_version_and_hardfork_id(get_block_height(blk_0r) + 1, generator.get_hardforks(), tx_hardfork_id);
   crypto::secret_key sk{};
   r = construct_tx(miner_acc.get_keys(), sources, destinations, std::vector<extra_v>({ ai }), empty_attachment, tx, tx_version, tx_hardfork_id, sk, 0);
+  CHECK_AND_ASSERT_MES(r, false, "construct_tx failed");
+  r = generate_alias_operation_proof(false, get_transaction_hash(tx), miner_acc.get_keys().spend_secret_key, ai, tx);
+  CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+  r = generate_transacion_proofs_witness(tx, sk);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
 
   /*tx_builder tb;
   tb.step1_init();
@@ -1559,6 +1590,8 @@ bool gen_alias_in_coinbase::generate(std::vector<test_event_entry>& events) cons
 {
   // Test idea: make sure that alias can be registered and update via coinbase transaction as well as normal one.
   // This also checks that coinbase transacton can hold an arbitrary entity in it's extra.
+  // <  HF8 : alias operations in coinbase are allowed
+  // >= HF8 : a block with an alias operation in coinbase is rejected
 
   uint64_t ts = 145000000;
   GENERATE_ACCOUNT(miner_acc);
@@ -1577,6 +1610,13 @@ bool gen_alias_in_coinbase::generate(std::vector<test_event_entry>& events) cons
   bool r = generator.construct_pow_block_with_alias_info_in_coinbase(miner_acc, blk_1, ai, blk_2);
   CHECK_AND_ASSERT_MES(r, false, "construct_block_gentime_with_coinbase_cb failed");
 
+  if (m_hardforks.is_hardfork_active_for_height(ZANO_HARDFORK_08, get_block_height(blk_2)))
+  {
+    DO_CALLBACK(events, "mark_invalid_block");
+    events.push_back(blk_2);
+    return true;
+  }
+
   events.push_back(blk_2);
 
   DO_CALLBACK_PARAMS_STR(events, "check", t_serializable_object_to_blob(ai));
@@ -1584,9 +1624,11 @@ bool gen_alias_in_coinbase::generate(std::vector<test_event_entry>& events) cons
 
   // update an alias using coinbase
 
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
   ai.m_text_comment = "A Party member is expected to have no private emotions and no respites from enthusiasm.";
   ai.m_view_key.push_back(miner_acc.get_keys().view_secret_key);
-  r = sign_extra_alias_entry(ai, miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(miner_acc.get_public_address().spend_public_key, miner_acc.get_keys().spend_secret_key, tx_hardfork_id, ai);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
 
   block blk_3 = AUTO_VAL_INIT(blk_3);
@@ -1762,10 +1804,12 @@ bool gen_alias_default_alias::generate(std::vector<test_event_entry>& events) co
   // ...and hands it over to alice. Alice already owns an alias, so her default must stay untouched
   // -- in particular it must NOT become the lexicographically smaller newcomer.
   tx_list.clear();
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
   ai_second.m_address = alice.get_public_address();
-  r = sign_extra_alias_entry(ai_second, carol.get_public_address().spend_public_key, carol.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(carol.get_public_address().spend_public_key, carol.get_keys().spend_secret_key, tx_hardfork_id, ai_second);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_second, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_second, generator, &carol.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
   DO_CALLBACK(events, "check_after_second_alias");
@@ -1782,9 +1826,9 @@ bool gen_alias_default_alias::generate(std::vector<test_event_entry>& events) co
   // ...and hands it over to alice as well.
   tx_list.clear();
   ai_third.m_address = alice.get_public_address();
-  r = sign_extra_alias_entry(ai_third, dan.get_public_address().spend_public_key, dan.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(dan.get_public_address().spend_public_key, dan.get_keys().spend_secret_key, tx_hardfork_id, ai_third);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_4, miner_acc, ai_third, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_4, miner_acc, ai_third, generator, &dan.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_5, blk_4, miner_acc, tx_list);
   DO_CALLBACK(events, "check_after_third_alias");
@@ -1796,9 +1840,9 @@ bool gen_alias_default_alias::generate(std::vector<test_event_entry>& events) co
   currency::extra_alias_entry ai_set_default = AUTO_VAL_INIT(ai_set_default);
   ai_set_default.m_alias = ALIAS_DEFAULT_THIRD;
   ai_set_default.m_address = alice.get_public_address();
-  r = sign_extra_alias_entry(ai_set_default, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai_set_default);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_5, miner_acc, ai_set_default, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_5, miner_acc, ai_set_default, generator, &alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_6, blk_5, miner_acc, tx_list);
   DO_CALLBACK(events, "check_after_set_default");
@@ -1810,9 +1854,9 @@ bool gen_alias_default_alias::generate(std::vector<test_event_entry>& events) co
   currency::extra_alias_entry ai_transfer = AUTO_VAL_INIT(ai_transfer);
   ai_transfer.m_alias = ALIAS_DEFAULT_THIRD;
   ai_transfer.m_address = bob.get_public_address();
-  r = sign_extra_alias_entry(ai_transfer, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai_transfer);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_6, miner_acc, ai_transfer, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_6, miner_acc, ai_transfer, generator, &alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_7, blk_6, miner_acc, tx_list);
   DO_CALLBACK(events, "check_after_default_transferred");
@@ -1943,9 +1987,11 @@ bool gen_alias_default_alias_last_alias_reorg::generate(std::vector<test_event_e
   currency::extra_alias_entry ai_transfer = AUTO_VAL_INIT(ai_transfer);
   ai_transfer.m_alias = ALIAS_DEFAULT_FIRST;
   ai_transfer.m_address = bob.get_public_address();
-  r = sign_extra_alias_entry(ai_transfer, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai_transfer);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai_transfer, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai_transfer, generator, &alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
   DO_CALLBACK(events, "check_after_transfer");
@@ -1972,9 +2018,9 @@ bool gen_alias_default_alias_last_alias_reorg::generate(std::vector<test_event_e
 
   tx_list.clear();
   ai_second.m_address = alice.get_public_address();
-  r = sign_extra_alias_entry(ai_second, carol.get_public_address().spend_public_key, carol.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(carol.get_public_address().spend_public_key, carol.get_keys().spend_secret_key, tx_hardfork_id, ai_second);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_5, miner_acc, ai_second, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_5, miner_acc, ai_second, generator, &carol.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_6, blk_5, miner_acc, tx_list);
   DO_CALLBACK(events, "check_after_regained_second_alias");
@@ -2063,10 +2109,12 @@ bool gen_alias_default_alias_info_update::generate(std::vector<test_event_entry>
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
 
   tx_list.clear();
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
   ai_second.m_address = alice.get_public_address();
-  r = sign_extra_alias_entry(ai_second, carol.get_public_address().spend_public_key, carol.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(carol.get_public_address().spend_public_key, carol.get_keys().spend_secret_key, tx_hardfork_id, ai_second);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_second, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_second, generator, &carol.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
   DO_CALLBACK(events, "check_before_info_update");
@@ -2078,9 +2126,9 @@ bool gen_alias_default_alias_info_update::generate(std::vector<test_event_entry>
   ai_info_update.m_alias = ALIAS_DEFAULT_SECOND;
   ai_info_update.m_address = alice.get_public_address();
   ai_info_update.m_text_comment = "a brand new comment";
-  r = sign_extra_alias_entry(ai_info_update, alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key);
+  r = sign_extra_alias_entry(alice.get_public_address().spend_public_key, alice.get_keys().spend_secret_key, tx_hardfork_id, ai_info_update);
   CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3, miner_acc, ai_info_update, generator);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3, miner_acc, ai_info_update, generator, &alice.get_keys().spend_secret_key);
   CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3, miner_acc, tx_list);
   DO_CALLBACK(events, "check_after_info_update");
@@ -2113,4 +2161,624 @@ bool gen_alias_default_alias_info_update::check_after_info_update_rolled_back(cu
 {
   return check_default_alias_state(c, m_alice_addr, ALIAS_DEFAULT_FIRST,
     { ALIAS_DEFAULT_FIRST, ALIAS_DEFAULT_SECOND }, "alice", "after the info update was rolled back");
+}
+
+//------------------------------------------------------------------------------
+// HF8 alias operation proof tests
+//------------------------------------------------------------------------------
+
+namespace
+{
+  const uint64_t alias_test_hf8_active_after_height = CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 10;
+
+  // the tx skips the pool and comes within the next block
+  void add_tx_as_kept_by_block(std::vector<test_event_entry>& events, const transaction& tx)
+  {
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+    events.push_back(tx);
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  }
+}
+
+gen_alias_hf8_test_base::gen_alias_hf8_test_base()
+{
+  REGISTER_CALLBACK_METHOD(gen_alias_hf8_test_base, configure_core);
+  REGISTER_CALLBACK_METHOD(gen_alias_hf8_test_base, check_alias_entry);
+  REGISTER_CALLBACK_METHOD(gen_alias_hf8_test_base, check_alias_absent);
+}
+
+bool gen_alias_hf8_test_base::configure_core(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
+{
+  CHECK_AND_ASSERT_MES(test_chain_unit_enchanced::configure_core(c, ev_index, events), false, "default configure_core failed");
+  core_runtime_config crc = c.get_blockchain_storage().get_core_runtime_config();
+  bool r = epee::string_tools::hex_to_pod(ALIAS_SHORT_NAMES_VALIDATION_PUB_KEY_TESTS, crc.alias_validation_pubkey);
+  CHECK_AND_ASSERT_MES(r, false, "failed to parse alias_validation_pubkey");
+  crc.pre_hardfork_tx_freeze_period = 0; // alias txs are sent right before the hardfork
+  c.get_blockchain_storage().set_core_runtime_config(crc);
+  return true;
+}
+
+bool gen_alias_hf8_test_base::check_alias_entry(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
+{
+  extra_alias_entry expected{};
+  bool r = t_unserializable_object_from_blob(expected, boost::get<callback_entry>(events[ev_index]).callback_params);
+  CHECK_AND_ASSERT_MES(r, false, "can't obtain event params");
+
+  extra_alias_entry_base actual{};
+  r = c.get_blockchain_storage().get_alias_info(expected.m_alias, actual);
+  CHECK_AND_ASSERT_MES(r, false, "get_alias_info failed for alias " << expected.m_alias);
+  CHECK_AND_ASSERT_MES(t_serializable_object_to_blob(actual) == t_serializable_object_to_blob(static_cast<const extra_alias_entry_base&>(expected)), false, "unexpected entry for alias " << expected.m_alias);
+  return true;
+}
+
+bool gen_alias_hf8_test_base::check_alias_absent(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
+{
+  const std::string& alias = boost::get<callback_entry>(events[ev_index]).callback_params;
+  extra_alias_entry_base ai{};
+  CHECK_AND_ASSERT_MES(!c.get_blockchain_storage().get_alias_info(alias, ai), false, "alias " << alias << " is registered, which is not expected");
+  return true;
+}
+
+//------------------------------------------------------------------------------
+
+bool gen_alias_update_replay::generate(std::vector<test_event_entry>& events) const
+{
+  // Test idea: an alias operation proof is bound to its tx, so an old update can't be applied once again:
+  // alice -> bob -> alice, then the first update (alice -> bob) is sent in a new tx with its old proof
+
+  uint64_t ts = test_core_time::get_time();
+  GENERATE_ACCOUNT(miner_acc);
+  GENERATE_ACCOUNT(alice);
+  GENERATE_ACCOUNT(bob);
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_acc, ts);
+  set_hard_fork_heights_to_generator(generator);
+  DO_CALLBACK(events, "configure_core");
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
+
+  bool r = false;
+  std::list<currency::transaction> tx_list;
+
+  extra_alias_entry ai_alice{};
+  ai_alice.m_alias = "alias-update-replay";
+  ai_alice.m_address = alice.get_public_address();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai_alice, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_1, blk_0r, miner_acc, tx_list);
+
+  // alice -> bob
+  tx_list.clear();
+  extra_alias_entry ai_bob = ai_alice;
+  ai_bob.m_address = bob.get_public_address();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai_bob, generator, &alice.get_keys().spend_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  const transaction tx_to_bob = tx_list.back();
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
+
+  // bob -> alice
+  tx_list.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_alice, generator, &bob.get_keys().spend_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_alice));
+
+  // alice -> bob once again: the same entry in a new tx, the proof is taken from the first update
+  const alias_operation_proof* aop_p = get_type_in_variant_container<const alias_operation_proof>(tx_to_bob.proofs);
+  CHECK_AND_ASSERT_MES(aop_p, false, "alias_operation_proof is not found");
+  transaction tx_replay{};
+  r = construct_alias_tx(events, blk_3, miner_acc, ai_bob, generator, tx_replay);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  tx_replay.proofs.push_back(*aop_p);
+  r = generate_transacion_proofs_witness(tx_replay, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  add_tx_as_kept_by_block(events, tx_replay);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_4a, blk_3, miner_acc, tx_replay);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_alice));
+
+  // the same update with a proof of its own is fine
+  tx_list.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3, miner_acc, ai_bob, generator, &alice.get_keys().spend_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_bob));
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
+
+bool gen_alias_invalid_operation_proof::generate(std::vector<test_event_entry>& events) const
+{
+  // Test idea: an alias operation is accepted only with a proper proof:
+  // long alias registration  : no proof at all
+  // short alias registration : a proof made by the alias authority
+  // update                   : a proof made by the alias owner
+
+  uint64_t ts = test_core_time::get_time();
+  GENERATE_ACCOUNT(miner_acc);
+  GENERATE_ACCOUNT(alice);
+  GENERATE_ACCOUNT(bob);
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_acc, ts);
+  set_hard_fork_heights_to_generator(generator);
+  DO_CALLBACK(events, "configure_core");
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
+
+  bool r = false;
+  std::list<currency::transaction> tx_list;
+  const crypto::secret_key& sk_alice = alice.get_keys().spend_secret_key;
+  const crypto::secret_key& sk_bob = bob.get_keys().spend_secret_key;
+
+  //
+  // long alias registration
+  //
+  extra_alias_entry ai{};
+  ai.m_alias = "alias-invalid-proof";
+  ai.m_address = bob.get_public_address();
+
+  // with a proof
+  transaction tx_reg_with_proof{};
+  r = construct_alias_tx(events, blk_0r, miner_acc, ai, generator, tx_reg_with_proof);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  r = generate_alias_operation_proof(true, get_transaction_hash(tx_reg_with_proof), sk_bob, ai, tx_reg_with_proof);
+  CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+  r = generate_transacion_proofs_witness(tx_reg_with_proof, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_reg_with_proof);
+  add_tx_as_kept_by_block(events, tx_reg_with_proof);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_1a, blk_0r, miner_acc, tx_reg_with_proof);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_absent", ai.m_alias);
+
+  // without a proof
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_1, blk_0r, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  //
+  // update
+  //
+  extra_alias_entry ai_upd = ai;
+  ai_upd.m_text_comment = "updated";
+
+  // without a proof
+  transaction tx_upd_no_proof{};
+  r = construct_alias_tx(events, blk_1, miner_acc, ai_upd, generator, tx_upd_no_proof);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_upd_no_proof);
+  add_tx_as_kept_by_block(events, tx_upd_no_proof);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_2a, blk_1, miner_acc, tx_upd_no_proof);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  // the proof is made by someone else
+  transaction tx_upd_wrong_key{};
+  r = construct_alias_tx(events, blk_1, miner_acc, ai_upd, generator, tx_upd_wrong_key);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  r = generate_alias_operation_proof(false, get_transaction_hash(tx_upd_wrong_key), sk_alice, ai_upd, tx_upd_wrong_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+  r = generate_transacion_proofs_witness(tx_upd_wrong_key, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  add_tx_as_kept_by_block(events, tx_upd_wrong_key);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_2b, blk_1, miner_acc, tx_upd_wrong_key);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  // the proof is made by the owner, but it is marked as a registration proof
+  transaction tx_upd_reg_flag{};
+  r = construct_alias_tx(events, blk_1, miner_acc, ai_upd, generator, tx_upd_reg_flag);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  r = generate_alias_operation_proof(false, get_transaction_hash(tx_upd_reg_flag), sk_bob, ai_upd, tx_upd_reg_flag);
+  CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+  boost::get<alias_operation_proof>(tx_upd_reg_flag.proofs.back()).update_operation_flag = false;
+  r = generate_transacion_proofs_witness(tx_upd_reg_flag, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_upd_reg_flag);
+  add_tx_as_kept_by_block(events, tx_upd_reg_flag);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_2c, blk_1, miner_acc, tx_upd_reg_flag);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  // the proof is made by the owner as a registration proof, and then marked as an update one
+  transaction tx_upd_reg_proof{};
+  r = construct_alias_tx(events, blk_1, miner_acc, ai_upd, generator, tx_upd_reg_proof);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  r = generate_alias_operation_proof(true, get_transaction_hash(tx_upd_reg_proof), sk_bob, ai_upd, tx_upd_reg_proof);
+  CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+  boost::get<alias_operation_proof>(tx_upd_reg_proof.proofs.back()).update_operation_flag = true;
+  r = generate_transacion_proofs_witness(tx_upd_reg_proof, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  add_tx_as_kept_by_block(events, tx_upd_reg_proof);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_2d, blk_1, miner_acc, tx_upd_reg_proof);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  // the proof is made by the owner
+  tx_list.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai_upd, generator, &sk_bob);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_upd));
+
+  //
+  // short alias registration
+  //
+  crypto::secret_key sk_authority{};
+  r = epee::string_tools::hex_to_pod(ALIAS_SHORT_NAMES_VALIDATION_PRIV_KEY_TESTS, sk_authority);
+  CHECK_AND_ASSERT_MES(r, false, "failed to parse sk_authority");
+
+  extra_alias_entry ai_short{};
+  ai_short.m_alias = std::string(ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED - 1, 'a');
+  ai_short.m_address = alice.get_public_address();
+
+  // without a proof
+  transaction tx_short_no_proof{};
+  r = construct_alias_tx(events, blk_2, miner_acc, ai_short, generator, tx_short_no_proof);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_short_no_proof);
+  add_tx_as_kept_by_block(events, tx_short_no_proof);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_3a, blk_2, miner_acc, tx_short_no_proof);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_absent", ai_short.m_alias);
+
+  // the proof is made by the authority
+  tx_list.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_short, generator, &sk_authority, true);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  const transaction tx_short = tx_list.back();
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_short));
+
+  // another short alias, the proof is taken from the previous registration
+  extra_alias_entry ai_short_other = ai_short;
+  ai_short_other.m_alias = std::string(ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED - 1, 'b');
+  ai_short_other.m_address = miner_acc.get_public_address();
+  const alias_operation_proof* aop_p = get_type_in_variant_container<const alias_operation_proof>(tx_short.proofs);
+  CHECK_AND_ASSERT_MES(aop_p, false, "alias_operation_proof is not found");
+  transaction tx_short_other{};
+  r = construct_alias_tx(events, blk_3, miner_acc, ai_short_other, generator, tx_short_other);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  tx_short_other.proofs.push_back(*aop_p);
+  r = generate_transacion_proofs_witness(tx_short_other, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_short_other);
+  add_tx_as_kept_by_block(events, tx_short_other);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_4a, blk_3, miner_acc, tx_short_other);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_absent", ai_short_other.m_alias);
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
+
+gen_alias_hf8_signature_switch::gen_alias_hf8_signature_switch()
+{
+  m_hardforks.clear();
+  m_hardforks.set_hardfork_height(ZANO_HARDFORK_07, 1);
+  m_hardforks.set_hardfork_height(ZANO_HARDFORK_08, alias_test_hf8_active_after_height);
+  m_hardforks.last_supported_hardfork_id = ZANO_HARDFORK_08;
+}
+
+bool gen_alias_hf8_signature_switch::generate(std::vector<test_event_entry>& events) const
+{
+  // Test idea: the way alias updates are authorized changes at HF8:
+  // <  HF8 : a signature in the alias entry is accepted, a proof in the tx is rejected
+  // >= HF8 : a signature in the alias entry is rejected, a proof in the tx is accepted
+  // Entries made before HF8 (a signature in the entry, several view keys) can still be updated after it.
+
+  uint64_t ts = test_core_time::get_time();
+  GENERATE_ACCOUNT(miner_acc);
+  GENERATE_ACCOUNT(alice);
+  GENERATE_ACCOUNT(bob);
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_acc, ts);
+  set_hard_fork_heights_to_generator(generator);
+  DO_CALLBACK(events, "configure_core");
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
+
+  bool r = false;
+  std::list<currency::transaction> tx_list;
+  const crypto::public_key& pk_alice = alice.get_public_address().spend_public_key;
+  const crypto::secret_key& sk_alice = alice.get_keys().spend_secret_key;
+
+  extra_alias_entry ai_alice{};
+  ai_alice.m_alias = "alias-hf8-switch-alice";
+  ai_alice.m_address = alice.get_public_address();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai_alice, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_1, blk_0r, miner_acc, tx_list);
+
+  tx_list.clear();
+  extra_alias_entry ai_bob{};
+  ai_bob.m_alias = "alias-hf8-switch-bob";
+  ai_bob.m_address = bob.get_public_address();
+  ai_bob.m_view_key.assign(2, bob.get_keys().view_secret_key);
+  ai_bob.m_sign.resize(2);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai_bob, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_bob));
+
+  DO_CALLBACK_PARAMS(events, "check_hardfork_active", static_cast<size_t>(ZANO_HARDFORK_07));
+  DO_CALLBACK_PARAMS(events, "check_hardfork_inactive", static_cast<size_t>(ZANO_HARDFORK_08));
+
+  extra_alias_entry ai_alice_upd = ai_alice;
+  ai_alice_upd.m_text_comment = "before hf8";
+  r = sign_extra_alias_entry(pk_alice, sk_alice, ZANO_HARDFORK_07, ai_alice_upd);
+  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
+
+  // before HF8: a tx with a proof
+  transaction tx_with_proof{};
+  r = construct_alias_tx(events, blk_2, miner_acc, ai_alice_upd, generator, tx_with_proof);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  tx_with_proof.proofs.push_back(alias_operation_proof{});
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_with_proof);
+  add_tx_as_kept_by_block(events, tx_with_proof);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_3a, blk_2, miner_acc, tx_with_proof);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_alice));
+
+  // before HF8: a signature in the entry
+  tx_list.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_alice_upd, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_alice_upd));
+
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_3r, blk_3, miner_acc, alias_test_hf8_active_after_height - get_block_height(blk_3));
+  DO_CALLBACK_PARAMS(events, "check_hardfork_active", static_cast<size_t>(ZANO_HARDFORK_08));
+
+  // after HF8: a signature in the entry
+  extra_alias_entry ai_alice_upd_2 = ai_alice_upd;
+  ai_alice_upd_2.m_text_comment = "after hf8";
+  r = sign_extra_alias_entry(pk_alice, sk_alice, ZANO_HARDFORK_07, ai_alice_upd_2);
+  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
+  transaction tx_with_sign{};
+  r = construct_alias_tx(events, blk_3r, miner_acc, ai_alice_upd_2, generator, tx_with_sign);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_with_sign);
+  add_tx_as_kept_by_block(events, tx_with_sign);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_4a, blk_3r, miner_acc, tx_with_sign);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_alice_upd));
+
+  // after HF8: a proof, the entry being updated has a signature in it
+  tx_list.clear();
+  ai_alice_upd_2.m_sign.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3r, miner_acc, ai_alice_upd_2, generator, &sk_alice);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3r, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_alice_upd_2));
+
+  // after HF8: a proof, the entry being updated has two view keys and two signatures in it
+  tx_list.clear();
+  extra_alias_entry ai_bob_upd = ai_bob;
+  ai_bob_upd.m_view_key.resize(1);
+  ai_bob_upd.m_sign.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_4, miner_acc, ai_bob_upd, generator, &bob.get_keys().spend_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_5, blk_4, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_bob_upd));
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
+
+bool gen_alias_hf8_entry_restrictions::generate(std::vector<test_event_entry>& events) const
+{
+  // Test idea: starting from HF8 an alias entry can have neither a signature in it nor more than one view key, both for registrations and updates.
+
+  uint64_t ts = test_core_time::get_time();
+  GENERATE_ACCOUNT(miner_acc);
+  GENERATE_ACCOUNT(alice);
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_acc, ts);
+  set_hard_fork_heights_to_generator(generator);
+  DO_CALLBACK(events, "configure_core");
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
+
+  bool r = false;
+  std::list<currency::transaction> tx_list;
+  const crypto::secret_key& sk_alice = alice.get_keys().spend_secret_key;
+
+  extra_alias_entry ai{};
+  ai.m_alias = "alias-entry-restrictions";
+  ai.m_address = alice.get_public_address();
+
+  // registration, two view keys
+  extra_alias_entry ai_bad = ai;
+  ai_bad.m_view_key.assign(2, alice.get_keys().view_secret_key);
+  transaction tx_reg_two_view_keys{};
+  r = construct_alias_tx(events, blk_0r, miner_acc, ai_bad, generator, tx_reg_two_view_keys);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_reg_two_view_keys);
+  add_tx_as_kept_by_block(events, tx_reg_two_view_keys);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_1a, blk_0r, miner_acc, tx_reg_two_view_keys);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_absent", ai.m_alias);
+
+  // registration, a signature in the entry
+  ai_bad = ai;
+  ai_bad.m_sign.resize(1);
+  transaction tx_reg_sign{};
+  r = construct_alias_tx(events, blk_0r, miner_acc, ai_bad, generator, tx_reg_sign);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  DO_CALLBACK(events, "mark_invalid_tx");
+  events.push_back(tx_reg_sign);
+  add_tx_as_kept_by_block(events, tx_reg_sign);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_1b, blk_0r, miner_acc, tx_reg_sign);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_absent", ai.m_alias);
+
+  // registration, one view key
+  ai.m_view_key.push_back(alice.get_keys().view_secret_key);
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_1, blk_0r, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  extra_alias_entry ai_upd = ai;
+  ai_upd.m_text_comment = "updated";
+
+  // update, two view keys
+  ai_bad = ai_upd;
+  ai_bad.m_view_key.assign(2, alice.get_keys().view_secret_key);
+  transaction tx_upd_two_view_keys{};
+  r = construct_alias_tx(events, blk_1, miner_acc, ai_bad, generator, tx_upd_two_view_keys);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  r = generate_alias_operation_proof(false, get_transaction_hash(tx_upd_two_view_keys), sk_alice, ai_bad, tx_upd_two_view_keys);
+  CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+  r = generate_transacion_proofs_witness(tx_upd_two_view_keys, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  add_tx_as_kept_by_block(events, tx_upd_two_view_keys);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_2a, blk_1, miner_acc, tx_upd_two_view_keys);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  // update, a signature in the entry
+  ai_bad = ai_upd;
+  ai_bad.m_sign.resize(1);
+  transaction tx_upd_sign{};
+  r = construct_alias_tx(events, blk_1, miner_acc, ai_bad, generator, tx_upd_sign);
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  r = generate_alias_operation_proof(false, get_transaction_hash(tx_upd_sign), sk_alice, ai_upd, tx_upd_sign);
+  CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+  r = generate_transacion_proofs_witness(tx_upd_sign, generator.last_tx_generated_secret_key);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  add_tx_as_kept_by_block(events, tx_upd_sign);
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_2b, blk_1, miner_acc, tx_upd_sign);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  // update, one view key, no signature in the entry
+  tx_list.clear();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai_upd, generator, &sk_alice);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_upd));
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
+
+bool gen_alias_and_checkpoints::generate(std::vector<test_event_entry>& events) const
+{
+  // Test idea: alias operations work inside a checkpoint zone, and once the checkpoint is passed they are verified as usual
+
+  //  0 ... N     N+1   N+2   N+3   N+4   N+5     <- height (N = CURRENCY_MINED_MONEY_UNLOCK_WINDOW)
+  //                          >CP<                <- checkpoint
+  // (0 )- (0r)- (1 )- (2 )- (3 )- (4 )- (5 )     <- main chain
+  //             reg   upd   short    \  upd      <- alias operations
+  //                                   \- (5a)    <- update made by a non-owner, must be rejected
+
+  uint64_t ts = test_core_time::get_time();
+  GENERATE_ACCOUNT(miner_acc);
+  GENERATE_ACCOUNT(alice);
+  GENERATE_ACCOUNT(bob);
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_acc, ts);
+  set_hard_fork_heights_to_generator(generator);
+  DO_CALLBACK(events, "configure_core");
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
+  DO_CALLBACK_PARAMS(events, "set_checkpoint", params_checkpoint(CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 3));
+
+  bool r = false;
+  std::list<currency::transaction> tx_list;
+  size_t tx_hardfork_id{};
+  get_tx_version_and_harfork_id_from_events(events, tx_hardfork_id);
+  const crypto::public_key& pk_alice = alice.get_public_address().spend_public_key;
+  const crypto::secret_key& sk_alice = alice.get_keys().spend_secret_key;
+  const crypto::public_key& pk_bob = bob.get_public_address().spend_public_key;
+  const crypto::secret_key& sk_bob = bob.get_keys().spend_secret_key;
+  crypto::secret_key sk_authority{};
+  r = epee::string_tools::hex_to_pod(ALIAS_SHORT_NAMES_VALIDATION_PRIV_KEY_TESTS, sk_authority);
+  CHECK_AND_ASSERT_MES(r, false, "failed to parse sk_authority");
+  crypto::public_key pk_authority{};
+  r = crypto::secret_key_to_public_key(sk_authority, pk_authority);
+  CHECK_AND_ASSERT_MES(r, false, "secret_key_to_public_key failed");
+
+  //
+  // inside the checkpoint zone
+  //
+  // the tx pool doesn't accept txs in a checkpoint zone, so they come within blocks
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+
+  // registration
+  extra_alias_entry ai{};
+  ai.m_alias = "alias-and-checkpoints";
+  ai.m_address = alice.get_public_address();
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_0r, miner_acc, ai, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_1, blk_0r, miner_acc, tx_list);
+  DO_CALLBACK(events, "check_being_in_cp_zone");
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai));
+
+  // update: alice -> bob
+  tx_list.clear();
+  extra_alias_entry ai_upd = ai;
+  ai_upd.m_address = bob.get_public_address();
+  r = sign_extra_alias_entry(pk_alice, sk_alice, tx_hardfork_id, ai_upd);
+  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_1, miner_acc, ai_upd, generator, &sk_alice);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_2, blk_1, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_upd));
+
+  // registration of a short alias, the block is the checkpoint itself
+  tx_list.clear();
+  extra_alias_entry ai_short{};
+  ai_short.m_alias = std::string(ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED - 1, 'c');
+  ai_short.m_address = alice.get_public_address();
+  r = sign_extra_alias_entry(pk_authority, sk_authority, tx_hardfork_id, ai_short);
+  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_2, miner_acc, ai_short, generator, &sk_authority, true);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2, miner_acc, tx_list);
+  DO_CALLBACK(events, "check_being_in_cp_zone");
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_short));
+
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+
+  //
+  // the checkpoint is passed
+  //
+  MAKE_NEXT_BLOCK(events, blk_4, blk_3, miner_acc);
+  DO_CALLBACK(events, "check_not_being_in_cp_zone");
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_upd));
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_short));
+
+  // update made by alice, who is not the owner anymore
+  tx_list.clear();
+  extra_alias_entry ai_upd_non_owner = ai_upd;
+  ai_upd_non_owner.m_address = alice.get_public_address();
+  r = sign_extra_alias_entry(pk_alice, sk_alice, tx_hardfork_id, ai_upd_non_owner);
+  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_4, miner_acc, ai_upd_non_owner, generator, &sk_alice);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_5a, blk_4, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_upd));
+
+  // update made by bob, the owner
+  tx_list.clear();
+  extra_alias_entry ai_upd_owner = ai_upd;
+  ai_upd_owner.m_text_comment = "after the checkpoint";
+  r = sign_extra_alias_entry(pk_bob, sk_bob, tx_hardfork_id, ai_upd_owner);
+  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
+  r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_4, miner_acc, ai_upd_owner, generator, &sk_bob);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_5, blk_4, miner_acc, tx_list);
+  DO_CALLBACK_PARAMS_STR(events, "check_alias_entry", t_serializable_object_to_blob(ai_upd_owner));
+
+  return true;
 }

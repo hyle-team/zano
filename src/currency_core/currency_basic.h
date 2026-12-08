@@ -50,6 +50,7 @@
 #include "common/boost_chain_to_crypto_serialization.h"
 
 
+
 namespace currency
 {
 
@@ -1005,6 +1006,20 @@ namespace currency
     END_KV_SERIALIZE_MAP()
   };
 
+  struct alias_operation_proof
+  {
+    crypto::generic_schnorr_sig_s gss;
+    bool update_operation_flag = false; // false -- register, true -- update (otherwise we cannot determine it solely from the tx data)
+    uint8_t version = 0;
+
+    BEGIN_VERSIONED_SERIALIZE(0, version)
+      FIELD(update_operation_flag)
+      FIELD(gss)
+    END_SERIALIZE()
+
+    BOOST_SERIALIZATION_CURRENT_ARCHIVE_VER(1)
+  };
+
   struct extra_padding
   {
     std::vector<uint8_t> buff; //stub
@@ -1204,8 +1219,8 @@ namespace currency
 
   typedef boost::variant<NLSAG_sig, void_sig, ZC_sig, zarcanum_sig, gateway_sig> signature_v;
 
-  typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth, gateway_address_ownership_proof, zc_gw_balance_proof, zc_tx_pub_key_proof> proof_v;
-
+  typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth,
+    gateway_address_ownership_proof, zc_gw_balance_proof, zc_tx_pub_key_proof, alias_operation_proof> proof_v;
 
   //include backward compatibility defintions
   #include "currency_basic_backward_comp.inl"
@@ -1249,6 +1264,8 @@ namespace currency
     std::vector<signature_v> signatures;
     std::vector<proof_v> proofs;
 
+    std::vector<crypto::generic_schnorr_sig_s> proofs_witness;
+
     BEGIN_SERIALIZE_OBJECT()
       CHAIN_BASE(transaction_prefix)
       CHAIN_TRANSITION_VER(TRANSACTION_VERSION_INITAL, transaction_v1)
@@ -1256,6 +1273,9 @@ namespace currency
       FIELD(attachment)
       FIELD(signatures)
       FIELD(proofs)
+      if(version < TRANSACTION_VERSION_POST_HF5 || hardfork_id < ZANO_HARDFORK_08)
+        return true;
+      FIELD(proofs_witness)
     END_SERIALIZE()
 
 
@@ -1508,6 +1528,7 @@ SET_VARIANT_TAGS(currency::etc_coinbase_block_cumulative_size, 78, "etc_coinbase
 
 SET_VARIANT_TAGS(currency::zc_tx_pub_key_proof, 79, "zc_tx_pub_key_proof");
 
+SET_VARIANT_TAGS(currency::alias_operation_proof, 80, "alias_operation_proof");
 
 
 
