@@ -39,7 +39,7 @@ namespace currency
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(address)                      DOC_DSCR("Address of the alias.") DOC_EXMP("ZxCSpsGGeJsS8fwvQ4HktDU3qBeauoJTR6j73jAWWZxFXdF7XTbGm4YfS2kXJmAP4Rf5BVsSQ9iZ45XANXEYsrLN2L2W77dH7") DOC_END
       KV_SERIALIZE(tracking_key)                 DOC_DSCR("View secret key of the corresponding address (optional).") DOC_EXMP("18bb94f69ed61b47b6556f3871b89dff8f9a6f4f798f706fd199b05ccf8ef20c") DOC_END
-      KV_SERIALIZE(comment)                      DOC_DSCR("Arbitrary comment (optional).") DOC_EXMP("Society is never gonna make any progress until we all learn to pretend to like each other.") DOC_END
+      KV_SERIALIZE(comment)                      DOC_DSCR("Optional alias comment. Registration and update accept up to " STR(ALIAS_COMMENT_MAX_SIZE_BYTES) " bytes of UTF-8 text.") DOC_EXMP("Society is never gonna make any progress until we all learn to pretend to like each other.") DOC_END
     END_KV_SERIALIZE_MAP()
   };
 

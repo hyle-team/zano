@@ -35,6 +35,7 @@ struct gen_alias_strange_data : gen_alias_tests
   gen_alias_strange_data();
   bool generate(std::vector<test_event_entry>& events) const;
   bool check_alias_changed(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+  bool check_alias_entry_limits(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
 
 private:
   currency::account_base m_alice;
