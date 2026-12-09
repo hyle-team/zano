@@ -20,6 +20,22 @@ struct test_struct_1
   END_KV_SERIALIZE_MAP()
 };
 
+TEST(portable_storage_tests, json_string_to_uint64_with_whitespace)
+{
+  epee::serialization::portable_storage storage;
+  uint64_t amount = 0;
+  ASSERT_TRUE(storage.load_from_json(R"({"amount":" \t10\r\n "})"));
+  ASSERT_TRUE(storage.get_value("amount", amount, nullptr));
+  EXPECT_EQ(10u, amount);
+
+  for (const char* json : {R"({"amount":"10 5"})", R"({"amount":" 10.5 "})", R"({"amount":" \t "})"})
+  {
+    SCOPED_TRACE(json);
+    ASSERT_TRUE(storage.load_from_json(json));
+    EXPECT_THROW(storage.get_value("amount", amount, nullptr), std::runtime_error);
+  }
+}
+
 // test JSON string escaping correctness for each 8-bit character from 00 to FF
 TEST(portable_storage_tests, json_string_escaping)
 {
