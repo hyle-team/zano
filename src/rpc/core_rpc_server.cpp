@@ -1222,6 +1222,13 @@ namespace currency
     else if (req.new_descriptor_info.opt_owner_ecdsa_pub_key)
       gao_upd.descriptor.owner_key = req.new_descriptor_info.opt_owner_ecdsa_pub_key.value();
 
+    if (!boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, gao_upd.descriptor.owner_key))
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Invalid gateway owner public key";
+      return true;
+    }
+
     if (!validate_gateway_descriptor_base_limits(gao_upd.descriptor))
     {
       res.status = API_RETURN_CODE_BAD_ARG;

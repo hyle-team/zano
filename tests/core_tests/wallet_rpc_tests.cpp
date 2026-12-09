@@ -2147,8 +2147,38 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   gw_reg_req.descriptor_info.meta_info = "sdcscsdc";
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
 
+  const auto torsion_key = crypto::parse_tpod_from_hex_string<crypto::public_key>("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+  {
+    auto invalid_req = gw_reg_req;
+    auto check_rejection = [&](const char* expected_error) -> bool
+    {
+      tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response resp{};
+      CHECK_AND_ASSERT_TRUE(invoke_text_json_for_rpc(alice_wlt_rpc, "register_gateway_address", invalid_req, resp));
+      CHECK_AND_ASSERT_MES(resp.status.find(expected_error) != std::string::npos, false, "Unexpected registration status: " << resp.status);
+      CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+      return true;
+    };
+
+    invalid_req.view_pub_key = crypto::public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway view public key"));
+    invalid_req.view_pub_key = crypto::parse_tpod_from_hex_string<crypto::public_key>("02b056c3eba674f2dcd0e3b7679d1ba29e7745a41b84a0d731cdfd6805539bda");
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway view public key"));
+    invalid_req.view_pub_key = gw_addr_public_key;
+
+    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
+    CHECK_AND_ASSERT_TRUE(check_rejection("Exactly one owner public key must be provided"));
+    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key = torsion_key;
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
+    invalid_req.descriptor_info.opt_owner_eddsa_pub_key = crypto::eddsa_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    invalid_req.descriptor_info.opt_owner_eddsa_pub_key.reset();
+    invalid_req.descriptor_info.opt_owner_ecdsa_pub_key = crypto::eth_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+  }
+
   // register gw address using invalid view key (with a nonzero torsion component)
-  gw_reg_req.view_pub_key = (crypto::point_t(gw_addr_public_key) + crypto::point_t(crypto::parse_tpod_from_hex_string<crypto::public_key>("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))).to_public_key();
+  gw_reg_req.view_pub_key = (crypto::point_t(gw_addr_public_key) + crypto::point_t(torsion_key)).to_public_key();
   r = invoke_text_json_for_rpc_and_check_status(alice_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
   // tx is created but cannot be confirmed in a block
@@ -4202,6 +4232,31 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
   //
   // update operation
   //
+  {
+    currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req{};
+    oc_req.address_id = gw_view_pub;
+    oc_req.fee = TESTS_DEFAULT_FEE;
+    auto check_rejection = [&](const char* expected_error) -> bool
+    {
+      currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response resp{};
+      CHECK_AND_ASSERT_TRUE(invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_create_owner_change", oc_req, resp));
+      CHECK_AND_ASSERT_EQ(resp.status, API_RETURN_CODE_BAD_ARG);
+      CHECK_AND_ASSERT_EQ(resp.status_error, expected_error);
+      CHECK_AND_ASSERT_TRUE(resp.tx_blob.empty());
+      return true;
+    };
+
+    CHECK_AND_ASSERT_TRUE(check_rejection("Expected exactly one owner key (ecdsa, eddsa, or custom schnorr)"));
+    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = crypto::public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
+    oc_req.new_descriptor_info.opt_owner_eddsa_pub_key = crypto::eddsa_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    oc_req.new_descriptor_info.opt_owner_eddsa_pub_key.reset();
+    oc_req.new_descriptor_info.opt_owner_ecdsa_pub_key = crypto::eth_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+  }
+
   // gateway_create_owner_change must reject an oversized descriptor before constructing a transaction
   {
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req = {};
