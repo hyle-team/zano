@@ -28,7 +28,7 @@ void invalidate_bppe_sig(crypto::bppe_signature& sig)
 
 void invalidate_pub_key(crypto::public_key& pk)
 {
-  pk.data[5] = 0x33;
+  pk.data[5] ^= 0x01;
 }
 
 bool invalidate_zarcanum_sig(size_t n, zarcanum_sig& sig)
@@ -1238,7 +1238,8 @@ bool block_template_and_invalid_tx_proofs::generate(std::vector<test_event_entry
 {
   // Test idea: a tx with an invalid RP or ASP (corrupted in several ways each, see bad_proof_kind) is rejected by the
   // tx pool. With partial tx proof validation the pool admits it; then it must not break block-template creation or
-  // simulation: the bad tx gets blacklisted, while a valid good tx in the pool keeps being processed normally.
+  // simulation: the bad tx gets blacklisted, leaves the pool and is not admitted again, while a valid good tx in the pool
+  // keeps being processed normally.
 
   GENERATE_ACCOUNT(miner_acc);
   GENERATE_ACCOUNT(alice_acc);
@@ -1284,12 +1285,14 @@ bool block_template_and_invalid_tx_proofs::generate(std::vector<test_event_entry
   for (bad_proof_kind bpk : kinds)
   {
     currency::transaction bad_tx{};
-    std::vector<currency::tx_destination_entry> dsts;
-    dsts.emplace_back(MK_TEST_COINS(10 + i), miner_acc.get_public_address());
-    r = construct_tx_to_key(m_hardforks, events, bad_tx, blk_1r, bob_acc, dsts);
+    crypto::secret_key bad_tx_secret_key{};
+    r = construct_tx_to_key(m_hardforks, events, bad_tx, blk_1r, bob_acc, miner_acc, MK_TEST_COINS(10 + i), TESTS_DEFAULT_FEE, 0, bad_tx_secret_key);
     CHECK_AND_ASSERT_MES(r, false, "construct_tx_to_key(bad) failed");
     r = corrupt_tx_proof(bad_tx, bpk, m_good_tx);
     CHECK_AND_ASSERT_MES(r, false, "corrupt_tx_proof failed for variant " << get_bad_proof_kind_name(bpk));
+    // proofs are covered by the tx proofs witness (HF8+): seal the tx again, so that the bad proof is the only thing wrong with it
+    r = generate_transacion_proofs_witness(bad_tx, bad_tx_secret_key);
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed for variant " << get_bad_proof_kind_name(bpk));
     m_bad_txs.emplace_back(static_cast<uint64_t>(bpk), bad_tx);
     ++i;
   }
@@ -1385,7 +1388,7 @@ bool block_template_and_invalid_tx_proofs::c1(currency::core& c, size_t ev_index
       continue;
     }
     CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
-    CHECK_AND_ASSERT_MES(!c.get_tx_pool().is_tx_blacklisted(bad_tx_id), false, "bad tx " << bpk_name << " was blacklisted before the simulation");
+    CHECK_AND_ASSERT_MES(!c.get_tx_pool().is_tx_raw_id_blacklisted(bad_tx), false, "bad tx " << bpk_name << " was blacklisted before the simulation");
 
     // build a block template from the pool (now holding the bad tx) and mine it, exactly as a miner would
     currency::block top_block{};
@@ -1406,28 +1409,38 @@ bool block_template_and_invalid_tx_proofs::c1(currency::core& c, size_t ev_index
     currency::COMMAND_RPC_SUBMITBLOCK2::response sb_res{};
     invoke_text_json_for_rpc(core_rpc, "submitblock2", sb_req, sb_res);
 
-    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2); // both txs shuld be still there
-    // desired outcome: the bad tx is blacklisted, the good tx is not, and the submitted block was not accepted
-    const bool bad_blacklisted  = c.get_tx_pool().is_tx_blacklisted(bad_tx_id);
-    const bool good_blacklisted = c.get_tx_pool().is_tx_blacklisted(good_tx_id);
+    // desired outcome: the bad tx is blacklisted and gone from the pool, the good tx is neither, and the submitted block was not accepted
+    const bool bad_blacklisted  = c.get_tx_pool().is_tx_raw_id_blacklisted(bad_tx);
+    const bool good_blacklisted = c.get_tx_pool().is_tx_raw_id_blacklisted(m_good_tx);
+    const bool bad_in_pool      = c.get_tx_pool().have_tx(bad_tx_id);
+    const bool good_in_pool     = c.get_tx_pool().have_tx(good_tx_id);
     currency::block new_top{};
     c.get_blockchain_storage().get_top_block(new_top);
     const bool chain_unchanged = get_block_hash(new_top) == get_block_hash(top_block);
-    
 
-    if (bad_blacklisted && !good_blacklisted && chain_unchanged)
+    // a blacklisted tx is not admitted again, even with partial tx proof validation
+    c.get_tx_pool().set_cli_flag_use_partial_tx_proof_validation(true);
+    tvc = currency::tx_verification_context{};
+    c.handle_incoming_tx(bad_tx, tvc, false);
+    c.get_tx_pool().set_cli_flag_use_partial_tx_proof_validation(false);
+    const bool admitted_again = tvc.m_added_to_pool || c.get_tx_pool().have_tx(bad_tx_id);
+
+    if (bad_blacklisted && !good_blacklisted && !bad_in_pool && good_in_pool && !admitted_again && chain_unchanged)
     {
-      LOG_PRINT_GREEN("  variant " << bpk_name << ": handled correctly (bad tx blacklisted, good tx preserved, chain unchanged)", LOG_LEVEL_0);
+      LOG_PRINT_GREEN("  variant " << bpk_name << ": handled correctly (bad tx blacklisted, removed from the pool and not admitted again, good tx preserved, chain unchanged)", LOG_LEVEL_0);
     }
     else
     {
       LOG_PRINT_RED("  variant " << bpk_name << ": NOT handled correctly -- bad_blacklisted=" << bad_blacklisted
-        << ", good_blacklisted=" << good_blacklisted << ", chain_unchanged=" << chain_unchanged, LOG_LEVEL_0);
+        << ", good_blacklisted=" << good_blacklisted << ", bad_in_pool=" << bad_in_pool << ", good_in_pool=" << good_in_pool
+        << ", admitted_again=" << admitted_again << ", chain_unchanged=" << chain_unchanged, LOG_LEVEL_0);
       ++violations;
+      // all bad txs share Bob's key image: make sure this one is out of the way of the next variant
+      if (c.get_tx_pool().have_tx(bad_tx_id))
+        CHECK_AND_ASSERT_MES(take_tx_from_pool(bad_tx_id), false, "failed to remove bad tx " << bpk_name << " from the pool");
     }
 
-    // drop the bad tx from the pool; the good tx stays put for the next variant
-    CHECK_AND_ASSERT_MES(take_tx_from_pool(bad_tx_id), false, "failed to remove bad tx " << bpk_name << " from the pool");
+    // the good tx stays put for the next variant
     CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
   }
 

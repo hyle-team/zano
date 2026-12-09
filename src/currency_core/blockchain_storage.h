@@ -349,7 +349,7 @@ namespace currency
     bool get_asset_history(const crypto::public_key& asset_id, std::list<asset_descriptor_operation>& result) const;
     bool get_asset_info(const crypto::public_key& asset_id, asset_descriptor_base& info)const;
     uint64_t get_assets_count() const;
-    uint64_t get_assets(uint64_t offset, uint64_t count, std::list<asset_descriptor_with_id>& assets) const;
+    bool get_assets(uint64_t offset, uint64_t count, const crypto::public_key* after, std::list<asset_descriptor_with_id>& assets) const;
     bool check_tx_input(const transaction& tx, size_t in_index, const txin_to_key& txin, const crypto::hash& tx_prefix_hash, uint64_t& max_related_block_height, uint64_t& source_max_unlock_time_for_pos_coinbase)const;
     bool check_tx_input(const transaction& tx, size_t in_index, const txin_multisig& txin, const crypto::hash& tx_prefix_hash, uint64_t& max_related_block_height)const;
     bool check_tx_input(const transaction& tx, size_t in_index, const txin_zc_input& zc_in, const crypto::hash& tx_prefix_hash, check_tx_inputs_context& ctic) const;
@@ -391,7 +391,7 @@ namespace currency
     i_core_event_handler* get_event_handler() const;
     uint64_t get_last_timestamps_check_window_median() const;
     uint64_t get_last_n_blocks_timestamps_median(size_t n) const;
-    bool prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae);
+    bool prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae, const crypto::hash& tx_id);
     bool calculate_block_reward_for_next_top_block(size_t next_block_cumulative_size, uint64_t& block_reward_without_fee) const;
     bool validate_miner_transaction(const transaction& miner_tx, uint64_t fee, uint64_t block_reward_without_fee) const;
     performnce_data& get_performnce_data()const;
@@ -712,7 +712,7 @@ namespace currency
     bool is_reorganize_required(const block_extended_info& main_chain_bei, const alt_chain_type& alt_chain, const crypto::hash& proof_alt);
     wide_difficulty_type get_x_difficulty_after_height(uint64_t height, bool is_pos);
     bool purge_keyimage_from_big_heap(const crypto::key_image& ki, const crypto::hash& block_id);
-    bool purge_altblock_keyimages_from_big_heap(const block& b, const crypto::hash& id);
+    bool purge_altblock_keyimages_from_big_heap(const alt_block_extended_info& abei, const crypto::hash& block_id);
     bool append_altblock_keyimages_to_big_heap(const crypto::hash& block_id, const std::unordered_set<crypto::key_image>& alt_block_keyimages);
     bool validate_alt_block_input(const transaction& input_tx, 
       std::unordered_set<crypto::key_image>& collected_keyimages, 

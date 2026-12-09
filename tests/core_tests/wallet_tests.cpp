@@ -281,6 +281,10 @@ bool gen_wallet_refreshing_on_chain_switch::generate(std::vector<test_event_entr
 
   // switch the chain back and make sure tx_1 now can be added to a block
   MAKE_NEXT_BLOCK(events, blk_2, blk_1, miner_acc);
+  // tx_1 failed as a part of blk_3a, so it is blacklisted and removed from the pool: blk_3 has to carry tx_1 itself (as a block from the network does)
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_1);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
   MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2, miner_acc, tx_1);
 
   //  0   ...  10    11    12          <- blockchain height
@@ -760,33 +764,41 @@ bool gen_wallet_unconfirmed_outdated_tx::generate(std::vector<test_event_entry>&
   REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 1);
 
   // create tx_0 like it's 20 sec after blk_0r
-  events.push_back(event_core_time(blk_0r.timestamp + 20));
+  const uint64_t tx_0_time = blk_0r.timestamp + 20;
+  events.push_back(event_core_time(tx_0_time));
   MAKE_TX_FEE(events, tx_0, miner_acc, alice_acc, MK_TEST_COINS(200), TESTS_DEFAULT_FEE, blk_0r);
 
   // check balances and populate unconfirmed tx list in a wallet
-  DO_CALLBACK(events, "c1");
+  DO_CALLBACK_PARAMS(events, "c1", tx_0_time);
 
   // create tx_1 like it's 25 sec after blk_0r
-  events.push_back(event_core_time(blk_0r.timestamp + 25));
+  const uint64_t tx_1_time = blk_0r.timestamp + 25;
+  events.push_back(event_core_time(tx_1_time));
   MAKE_TX_FEE(events, tx_1, miner_acc, alice_acc, MK_TEST_COINS(500), TESTS_DEFAULT_FEE, blk_0r);
 
   // check balances and populate unconfirmed tx list in a wallet
-  DO_CALLBACK(events, "c2");
+  DO_CALLBACK_PARAMS(events, "c2", tx_1_time);
 
   // add a block with no txs, so the next refresh in the wallet triggers unconfirmed txs cleaning
   MAKE_NEXT_BLOCK(events, blk_1, blk_0r, miner_acc);
 
-  // forward the time a lot, tx_0 should now be beyound the allowed livetime limit
-  events.push_back(event_core_time(blk_0r.timestamp + 23 + CURRENCY_MEMPOOL_TX_LIVETIME));
-
-  // check again
-  DO_CALLBACK(events, "c3");
+  // сheck after tx_0 has expired and before tx_1 expires.
+  const uint64_t check_time = tx_0_time + CURRENCY_MEMPOOL_TX_LIVETIME + 3;
+  DO_CALLBACK_PARAMS(events, "c3", check_time);
 
   return true;
 }
 
+static uint64_t wallet_expiration_check_time(const test_event_entry& event)
+{
+  uint64_t timestamp = 0;
+  CHECK_AND_ASSERT_THROW_MES(string_tools::hex_to_pod(boost::get<callback_entry>(event).callback_params, timestamp), "Invalid wallet expiration test timestamp");
+  return timestamp;
+}
+
 bool gen_wallet_unconfirmed_outdated_tx::c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
 {
+  const test_core_time::scoped_time core_time(wallet_expiration_check_time(events[ev_index]));
   std::shared_ptr<tools::wallet2> alice_wlt = init_playtime_test_wallet(events, c, ALICE_ACC_IDX);
   size_t blocks_fetched = 0;
   bool received_money;
@@ -810,6 +822,7 @@ bool gen_wallet_unconfirmed_outdated_tx::c1(currency::core& c, size_t ev_index, 
 
 bool gen_wallet_unconfirmed_outdated_tx::c2(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
 {
+  const test_core_time::scoped_time core_time(wallet_expiration_check_time(events[ev_index]));
   std::shared_ptr<tools::wallet2> alice_wlt(new tools::wallet2);
   alice_wlt->load(g_wallet_filename, g_wallet_password);
   alice_wlt->set_core_proxy(m_core_proxy);
@@ -839,6 +852,7 @@ bool gen_wallet_unconfirmed_outdated_tx::c2(currency::core& c, size_t ev_index, 
 
 bool gen_wallet_unconfirmed_outdated_tx::c3(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
 {
+  const test_core_time::scoped_time core_time(wallet_expiration_check_time(events[ev_index]));
   std::shared_ptr<tools::wallet2> alice_wlt(new tools::wallet2);
   alice_wlt->load(g_wallet_filename, g_wallet_password);
   alice_wlt->set_core_proxy(m_core_proxy);
@@ -1997,13 +2011,8 @@ bool gen_wallet_alias_and_unconfirmed_txs::c3(currency::core& c, size_t ev_index
   ai.m_address = m_accounts[MINER_ACC_IDX].get_public_address();
   ai.m_view_key.push_back(m_accounts[MINER_ACC_IDX].get_keys().view_secret_key);
 
-  bool r = sign_extra_alias_entry(ai, m_accounts[ALICE_ACC_IDX].get_keys().account_address.spend_public_key, m_accounts[ALICE_ACC_IDX].get_keys().spend_secret_key);
-  CHECK_AND_ASSERT_MES(r, false, "sign_extra_alias_entry failed");
-
   transaction tx{};
-  std::vector<tx_destination_entry> destinations({tx_destination_entry(1, null_pub_addr)});
-  destinations.back().flags |= tx_destination_entry_flags::tdef_explicit_native_asset_id | tx_destination_entry_flags::tdef_zero_amount_blinding_mask;
-  alice_wlt->transfer(destinations, 0, 0, TESTS_DEFAULT_FEE, std::vector<currency::extra_v>({ ai }), empty_attachment, tx);
+  alice_wlt->request_alias_update(ai, tx, TESTS_DEFAULT_FEE);
 
 
   bool has_relates_alias_in_unconfirmed = false;
@@ -2034,14 +2043,7 @@ bool gen_wallet_alias_via_special_wallet_funcs::generate(std::vector<test_event_
   DO_CALLBACK(events, "configure_core");
 
   MAKE_NEXT_BLOCK(events, blk_1, blk_0, miner_acc);
-
-  extra_alias_entry ai = AUTO_VAL_INIT(ai);
-  ai.m_alias = "minerminer";
-  ai.m_address = miner_acc.get_public_address();
-  block blk_2{};
-  bool r = generator.construct_pow_block_with_alias_info_in_coinbase(miner_acc, blk_1, ai, blk_2);
-  CHECK_AND_ASSERT_MES(r, false, "construct_pow_block_with_alias_info_in_coinbase failed");
-  ADD_CUSTOM_EVENT(events, blk_2);
+  MAKE_NEXT_BLOCK(events, blk_2, blk_1, miner_acc);
 
   REWIND_BLOCKS_N(events, blk_2r, blk_2, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
 
@@ -2052,7 +2054,15 @@ bool gen_wallet_alias_via_special_wallet_funcs::generate(std::vector<test_event_
 
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_3, blk_2r, miner_acc, std::list<transaction>({ tx_0, tx_1, tx_2 }));
 
-  REWIND_BLOCKS_N(events, blk_3r, blk_3, miner_acc, WALLET_DEFAULT_TX_SPENDABLE_AGE);
+  extra_alias_entry ai = AUTO_VAL_INIT(ai);
+  ai.m_alias = "minerminer";
+  ai.m_address = miner_acc.get_public_address();
+  std::list<transaction> tx_list;
+  bool r = put_alias_via_tx_to_list(m_hardforks, events, tx_list, blk_3, miner_acc, ai, generator);
+  CHECK_AND_ASSERT_MES(r, false, "put_alias_via_tx_to_list failed");
+  MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3, miner_acc, tx_list);
+
+  REWIND_BLOCKS_N(events, blk_4r, blk_4, miner_acc, WALLET_DEFAULT_TX_SPENDABLE_AGE - 1);
 
   DO_CALLBACK(events, "c1");
 
@@ -2071,6 +2081,7 @@ bool gen_wallet_alias_via_special_wallet_funcs::c1(currency::core& c, size_t ev_
   extra_alias_entry ai = AUTO_VAL_INIT(ai);
   ai.m_alias = "alicealice";
   ai.m_address = m_accounts[ALICE_ACC_IDX].get_public_address();
+  ai.m_text_comment.assign(ALIAS_COMMENT_MAX_SIZE_BYTES, 'r');
   transaction res_tx = AUTO_VAL_INIT(res_tx);
   alice_wlt->request_alias_registration(ai, res_tx, TESTS_DEFAULT_FEE); // use 0 reward for alias so wallet calculate the correct reward by its own
 
@@ -2105,7 +2116,7 @@ bool gen_wallet_alias_via_special_wallet_funcs::c1(currency::core& c, size_t ev_
   alice_wlt->refresh(blocks_fetched, received_money, atomic_false);
   CHECK_AND_ASSERT_MES(blocks_fetched == 2, false, "Incorrect numbers of blocks fetched");
 
-  ai.m_text_comment = "Update!";
+  ai.m_text_comment.assign(ALIAS_COMMENT_MAX_SIZE_BYTES, 'u');
   ai.m_address = m_accounts[MINER_ACC_IDX].get_public_address();
   alice_wlt->request_alias_update(ai, res_tx, TESTS_DEFAULT_FEE);
 
@@ -2119,6 +2130,22 @@ bool gen_wallet_alias_via_special_wallet_funcs::c1(currency::core& c, size_t ev_
   r = c.get_blockchain_storage().get_alias_info(ai.m_alias, ai2);
   CHECK_AND_ASSERT_MES(r, false, "get_alias_info failed");
   CHECK_AND_ASSERT_MES(ai2.m_text_comment == ai.m_text_comment && ai2.m_address == m_accounts[MINER_ACC_IDX].get_public_address(), false, "Incorrect alias info retunred by get_alias_info");
+
+  // the new owner updates the alias once again, now on top of an entry that already has a signature
+  std::shared_ptr<tools::wallet2> miner_wlt = init_playtime_test_wallet(events, c, MINER_ACC_IDX);
+  miner_wlt->refresh();
+  ai.m_text_comment = "Update again!";
+  ai.m_address = m_accounts[ALICE_ACC_IDX].get_public_address();
+  miner_wlt->request_alias_update(ai, res_tx, TESTS_DEFAULT_FEE);
+
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 1, false, "Incorrect txs count in the pool");
+  r = mine_next_pow_block_in_playtime(m_accounts[MINER_ACC_IDX].get_public_address(), c);
+  CHECK_AND_ASSERT_MES(r, false, "mine_next_pow_block_in_playtime failed");
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 0, false, "Incorrect txs count in the pool");
+
+  r = c.get_blockchain_storage().get_alias_info(ai.m_alias, ai2);
+  CHECK_AND_ASSERT_MES(r, false, "get_alias_info failed");
+  CHECK_AND_ASSERT_MES(ai2.m_text_comment == ai.m_text_comment && ai2.m_address == m_accounts[ALICE_ACC_IDX].get_public_address(), false, "Incorrect alias info retunred by get_alias_info");
 
   return true;
 }
@@ -2316,7 +2343,7 @@ bool gen_wallet_fake_outputs_not_enough::c1(currency::core& c, size_t ev_index, 
   // make sure that the same input was not used as real in the half of trials
   for (auto idx : real_inputs)
   {
-    CHECK_AND_ASSERT_MES(real_inputs.count(idx) < real_inputs.size() / 2, false, "Real inputs were selected quite predictable, they expected to be randomly distributed.");
+    CHECK_AND_ASSERT_MES(real_inputs.count(idx) * 2 < real_inputs.size(), false, "Real inputs were selected quite predictable, they expected to be randomly distributed.");
   }
 
   return true;
@@ -2545,7 +2572,8 @@ bool generate_oversized_offer(size_t min_size, size_t max_size, bc_services::off
     if (sz > min_size)
       return true;
 
-    result.comment += get_random_text((min_size - sz) * 5 / 4);
+    const size_t chars_to_append = std::max(static_cast<size_t>(1), (min_size - sz) * 5 / 4);
+    result.comment += get_random_text(chars_to_append);
   }
 
   return false;
@@ -4101,7 +4129,8 @@ bool block_template_blacklist_test::c1(currency::core& c, size_t ev_index, const
 
   broken_tx.signatures.resize(broken_tx.signatures.size() - 1);
   //manually add completely broken tx to pool
-  c.get_tx_pool().do_insert_transaction(broken_tx, get_transaction_hash(broken_tx), currency::get_object_blobsize(broken_tx), false, get_tx_fee(broken_tx), c.get_block_id_by_height(0), 0, false);
+  currency::tx_verification_context broken_tx_tvc{};
+  c.get_tx_pool().do_insert_transaction(broken_tx, get_transaction_hash(broken_tx), currency::get_object_blobsize(broken_tx), false, get_tx_fee(broken_tx), c.get_block_id_by_height(0), 0, false, broken_tx_tvc);
   
   CHECK_AND_ASSERT_MES(c.get_tx_pool().get_transactions_count() == 2, false, "wrong tx count");
   

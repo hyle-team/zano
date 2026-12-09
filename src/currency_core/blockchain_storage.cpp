@@ -946,8 +946,10 @@ bool blockchain_storage::prune_ring_signatures_and_attachments(uint64_t height, 
       "is mot equal to height = " << height << " in blockchain index, for block on height = " << height);
     
     transaction_chain_entry lolcal_chain_entry = *it;
-    signatures_pruned = lolcal_chain_entry.tx.signatures.size();
+    signatures_pruned = lolcal_chain_entry.tx.signatures.size() + lolcal_chain_entry.tx.proofs_witness.size();
     lolcal_chain_entry.tx.signatures.clear();
+    lolcal_chain_entry.tx.proofs_witness.clear();
+
         
     attachments_pruned += lolcal_chain_entry.tx.attachment.size();
     lolcal_chain_entry.tx.attachment.clear();
@@ -1600,7 +1602,7 @@ void blockchain_storage::do_erase_altblock(alt_chain_container::iterator it)
 {
   crypto::hash id = get_block_hash(it->second.bl);
   LOG_PRINT_L1("erasing alt block " << print16(id) << " @ " << get_block_height(it->second.bl));
-  purge_altblock_keyimages_from_big_heap(it->second.bl, id);
+  purge_altblock_keyimages_from_big_heap(it->second, id);
   purge_alt_block_txs_hashs(it->second.bl);
   m_alternative_chains.erase(it);
 }
@@ -1675,7 +1677,7 @@ bool blockchain_storage::switch_to_alternative_blockchain(alt_chain_type& alt_ch
   for(auto& old_ch_ent : disconnected_chain)
   {
     block_verification_context bvc = boost::value_initialized<block_verification_context>();
-    bvc.m_onboard_transactions.swap(old_ch_ent.onboard_transactions);
+    bvc.m_onboard_transactions = old_ch_ent.onboard_transactions;
     bool r = handle_alternative_block(old_ch_ent.b, get_block_hash(old_ch_ent.b), bvc);
     if(!r)
     {
@@ -1967,6 +1969,12 @@ bool blockchain_storage::validate_miner_transaction(const transaction& miner_tx,
   if (!check_tx_balance(miner_tx, tx_id_for_post_hf4_era, block_reward))
   {
     LOG_ERROR("coinbase transaction balance check failed. Block reward is " << print_money_brief(block_reward) << " (" << print_money(block_reward_without_fee) << "+" << print_money(fee) << "), tx:");
+    LOG_PRINT_L0(currency::obj_to_json_str(miner_tx));
+    return false;
+  }
+  if(!verify_transacion_proofs_witness(miner_tx))
+  {
+    LOG_ERROR("coinbase transaction witness check failed. tx:");
     LOG_PRINT_L0(currency::obj_to_json_str(miner_tx));
     return false;
   }
@@ -2296,27 +2304,40 @@ bool blockchain_storage::purge_keyimage_from_big_heap(const crypto::key_image& k
   return true;
 }
 //------------------------------------------------------------------
-bool blockchain_storage::purge_altblock_keyimages_from_big_heap(const block& b, const crypto::hash& block_id)
+bool blockchain_storage::purge_altblock_keyimages_from_big_heap(const alt_block_extended_info& abei, const crypto::hash& block_id)
 {
-  if (is_pos_block(b))
+  const block& b = abei.bl;
+  if(is_pos_block(b))
   {
     CHECK_AND_ASSERT_MES(b.miner_tx.vin.size() == 2, false, "paranoid check failed");
-    crypto::key_image ki{};
+    crypto::key_image ki { };
     CHECK_AND_ASSERT_MES(get_key_image_from_txin_v(b.miner_tx.vin[1], ki), false, "cannot get key image from input #1");
     purge_keyimage_from_big_heap(ki, block_id);
   }
-  for (auto tx_id : b.tx_hashes)
+  for(const crypto::hash& tx_id : b.tx_hashes)
   {
+    // an alt block carries its txs with it; the pool and the main chain are only a fallback
     std::shared_ptr<transaction> tx_ptr;
-    if (!get_transaction_from_pool_or_db(tx_id, tx_ptr))
+    const transaction* p_tx = nullptr;
+    auto it = abei.onboard_transactions.find(tx_id);
+    if(it != abei.onboard_transactions.end())
     {
+      p_tx = &it->second;
+    }
+    else if(get_transaction_from_pool_or_db(tx_id, tx_ptr))
+    {
+      p_tx = tx_ptr.get();
+    }
+    else
+    {
+      LOG_ERROR("tx " << tx_id << " of alt block " << block_id << " is not found, its key images stay in m_altblocks_keyimages");
       continue;
     }
-    transaction& tx = *tx_ptr;
-    for (size_t n = 0; n < tx.vin.size(); ++n)
+
+    for(const auto& in : p_tx->vin)
     {
       crypto::key_image ki = AUTO_VAL_INIT(ki);
-      if (get_key_image_from_txin_v(tx.vin[n], ki))
+      if(get_key_image_from_txin_v(in, ki))
         purge_keyimage_from_big_heap(ki, block_id);
     }
   }
@@ -4745,14 +4766,18 @@ bool blockchain_storage::get_asset_info(const crypto::public_key& asset_id, asse
   return true;
 }
 //------------------------------------------------------------------
-uint64_t blockchain_storage::get_assets(uint64_t offset, uint64_t count, std::list<asset_descriptor_with_id>& assets) const
+bool blockchain_storage::get_assets(uint64_t offset, uint64_t count, const crypto::public_key* after, std::list<asset_descriptor_with_id>& assets) const
 {
   CRITICAL_REGION_LOCAL(m_read_lock);
   assets.clear();
-  m_db_assets.enumerate_items([&](uint64_t i, const crypto::public_key& asset_id, const std::list<asset_descriptor_operation>& asset_descriptor_history)
+  
+  return m_db_assets.enumerate_items([&](uint64_t i, const crypto::public_key& asset_id, const std::list<asset_descriptor_operation>& asset_descriptor_history)
   {
     if (i < offset)
       return true; // continue
+
+    if(i == 0 && after && asset_id == *after) //already saw that asset, skip it
+      return true;
 
     CHECK_AND_ASSERT_THROW_MES(asset_descriptor_history.size(), "unexpectedly, the asset_descriptor_history is empty; asset_id: " << asset_id);
     CHECK_AND_ASSERT_THROW_MES(asset_descriptor_history.back().opt_descriptor.has_value(), "the last element of asset_descriptor_history doesn't have descriptor; asset_id: " << asset_id);
@@ -4762,13 +4787,8 @@ uint64_t blockchain_storage::get_assets(uint64_t offset, uint64_t count, std::li
     replace_asset_ticker_and_full_name_if_invalid(added_item_adb, asset_id);
     added_item.asset_id = asset_id;
 
-    if (assets.size() >= count)
-    {
-      return false; // stop
-    }
-    return true; // continue
-  });
-  return assets.size();
+    return assets.size() < count;
+  }, after);
 }
 //------------------------------------------------------------------
 uint64_t blockchain_storage::get_assets_count() const
@@ -4928,7 +4948,7 @@ void blockchain_storage::remove_alias_from_address(const account_public_address&
     {
       ss << std::setw(2) << i++ << " "
          << get_account_address_as_str(el.m_address) << " "
-         << (el.m_sign.empty() ? " no sig " : " SIGNED ") << " "
+         << (el.m_sign.empty() ? " no legacy sig " : " legacy SIGNED ") << " "
          << el.m_text_comment << ENDL;
     }
 
@@ -5111,18 +5131,13 @@ bool blockchain_storage::put_alias_info(const transaction& tx, extra_alias_entry
   else
   {
     //update procedure
-    CHECK_AND_ASSERT_MES(ai.m_sign.size() == 1, false, "alias " << ai.m_alias << " can't be update, wrong ai.m_sign.size() count: " << ai.m_sign.size());
-    //std::string signed_buff;
-    //make_tx_extra_alias_entry(signed_buff, ai, true);
     std::string old_address = currency::get_account_address_as_str(local_alias_history.back().m_address);
-    bool r = crypto::check_signature(get_sign_buff_hash_for_alias_update(ai), local_alias_history.back().m_address.spend_public_key, ai.m_sign.back());
-    CHECK_AND_ASSERT_MES(r, false, "Failed to check signature, alias update failed." << ENDL 
-      << "alias:                      " << ai.m_alias << ENDL
-      << "sign buff hash:             " << get_sign_buff_hash_for_alias_update(ai) << ENDL
-      << "spend public key:           " << local_alias_history.back().m_address.spend_public_key << ENDL
-      << "new address:                " << get_account_address_as_str(ai.m_address) << ENDL
-      << "signature:                  " << epee::string_tools::pod_to_hex(ai.m_sign) << ENDL 
-      << "local_alias_history.size(): " << local_alias_history.size());
+
+    if (!m_is_in_checkpoint_zone)
+    {
+      bool r = verify_alias_operation_proof(tx, tx_id, ai, &local_alias_history.back(), nullptr);
+      CHECK_AND_ASSERT_MES(r, false, "verify_alias_operation_proof failed for " << ai.m_alias);
+    }
 
     if(local_alias_history.back().m_address == ai.m_address)
     {
@@ -5587,9 +5602,8 @@ uint64_t blockchain_storage::validate_alias_reward(const transaction& tx, const 
   return true;
 }
 //------------------------------------------------------------------
-bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae)
+bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae, const crypto::hash& tx_id)
 {
-  
   bool r = validate_alias_name(eae.m_alias);
   CHECK_AND_ASSERT_MES(r, false, "failed to validate alias name!");
   bool already_have_alias = false;
@@ -5603,7 +5617,7 @@ bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const ext
       
   }
   //auto alias_history_ptr_ = m_db_aliases.get(eae.m_alias);
-  if (!already_have_alias)
+  if (!already_have_alias && !m_is_in_checkpoint_zone)
   {
     bool r = validate_alias_reward(tx, eae.m_alias);
     CHECK_AND_ASSERT_MES(r, false, "failed to validate_alias_reward");
@@ -5611,15 +5625,18 @@ bool blockchain_storage::prevalidate_alias_info(const transaction& tx, const ext
     if (eae.m_alias.size() < ALIAS_MINIMUM_PUBLIC_SHORT_NAME_ALLOWED)
     {
       //short alias name, this aliases should be issued only by specific authority
-      CHECK_AND_ASSERT_MES(eae.m_sign.size() == 1, false, "alias " << eae.m_alias << " can't be update, wrong ai.m_sign.size() count: " << eae.m_sign.size());
-
-      bool r = crypto::check_signature(get_sign_buff_hash_for_alias_update(eae), m_core_runtime_config.alias_validation_pubkey, eae.m_sign.back());
-      CHECK_AND_ASSERT_MES(r, false, "Failed to check signature, short alias registration failed." << ENDL
-        << "alias: " << eae.m_alias << ENDL
-        << "signed_buff_hash: " << get_sign_buff_hash_for_alias_update(eae) << ENDL
-        << "public key: " << m_core_runtime_config.alias_validation_pubkey << ENDL
-        << "new_address: " << get_account_address_as_str(eae.m_address) << ENDL
-        << "signature: " << epee::string_tools::pod_to_hex(eae.m_sign));
+      bool r = verify_alias_operation_proof(tx, tx_id, eae, nullptr, &m_core_runtime_config.alias_validation_pubkey);
+      CHECK_AND_ASSERT_MES(r, false, "verify_alias_operation failed for alias " << eae.m_alias);
+    }
+    else
+    {
+      // registration of a long alias, don't need any proof
+      if (tx.hardfork_id >= ZANO_HARDFORK_08)
+      {
+        CHECK_AND_ASSERT_MES(eae.m_sign.empty(), false, "post-HF8 alias registration operations shouldn't populate m_sign");
+        CHECK_AND_ASSERT_MES(eae.m_view_key.size() <= 1, false, "post-HF8 alias registration operations can have only 1 view key");
+        CHECK_AND_ASSERT_MES(count_type_in_variant_container<alias_operation_proof>(tx.proofs) == 0, false, "post-HF8 alias registration shouldn't use alias_operation_proof");
+      }
     }
   }
   return true;
@@ -5633,7 +5650,7 @@ bool blockchain_storage::process_blockchain_tx_extra(const transaction& tx, cons
   CHECK_AND_ASSERT_MES(r, false, "failed to validate transaction extra");
   if (ei.m_alias.m_alias.size())
   {
-    r = prevalidate_alias_info(tx, ei.m_alias);
+    r = prevalidate_alias_info(tx, ei.m_alias, tx_id);
     CHECK_AND_ASSERT_MES(r, false, "failed to prevalidate_alias_info");
 
     r = put_alias_info(tx, ei.m_alias, tx_id);
@@ -6465,7 +6482,7 @@ bool blockchain_storage::validate_all_aliases_for_new_median_mode()
       tx_extra_info tei = AUTO_VAL_INIT(tei);
       bool r = parse_and_validate_tx_extra(tx_ptr->tx, tei);
       CHECK_AND_ASSERT_MES(r, false, "Internal error: tx  " << tx_id << " from block " << i << " was failed to parse");
-      if (tei.m_alias.m_alias.size() && !tei.m_alias.m_sign.size())
+      if (tei.m_alias.m_alias.size() && !has_alias_update_operation(tx_ptr->tx))
       {
         //reward
         //validate alias coast
@@ -7800,6 +7817,7 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
   }
   CHECK_AND_ASSERT_MES(r, false, "Transaction validation failed for hardfork specific terms");
 
+  const bool var_is_hardfork_8_zone = m_core_runtime_config.is_hardfork_active_for_height(ZANO_HARDFORK_08, block_height);
   
   // TODO @#@# consider: 1) tx.proofs, 2) new proof data structures
 
@@ -7837,6 +7855,15 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
         count_ado++;
       else if (el.type() == typeid(etc_coinbase_block_cumulative_size))
         count_etc_coinbase_block_cumulative_size++;
+      else if (var_is_hardfork_8_zone)
+      {
+        if (const auto* alias = boost::get<extra_alias_entry>(&el))
+        {
+          CHECK_AND_ASSERT_MES(alias->m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, false, "alias comment is too long");
+          CHECK_AND_ASSERT_MES(alias->m_view_key.size() <= 1, false, "alias entry has too many view keys");
+          CHECK_AND_ASSERT_MES(alias->m_sign.size() <= 1, false, "alias entry has too many signatures");
+        }
+      }
     }
     if (count_ado > 1)
     {
@@ -7926,8 +7953,7 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
     if (get_type_in_variant_container<gateway_address_descriptor_operation>(tx.extra, gado))
       CHECK_AND_ASSERT_MES(validate_gateway_descriptor_operation_limits(gado), false, "transaction has invalid gateway descriptor");
 
-    bool var_is_hardfork_8_zone = m_core_runtime_config.is_hardfork_active_for_height(8, block_height);
-    if(var_is_hardfork_8_zone)
+    if (var_is_hardfork_8_zone)
     {
       // forbid combining GW addresses with any other type of input, and forbid having inputs from different GW addresses in the same tx
       // (even though the current codebase supports all sorts of address combinations)
@@ -7935,6 +7961,11 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
       {
         CHECK_AND_ASSERT_MES(found_gw_address_ids.size() == 1, false, "transaction has inputs from different GW addresses");
         CHECK_AND_ASSERT_MES(!tvc.has_non_gw_ins, false, "transaction has GW inputs combined with non-GW inputs");
+      }
+
+      if (is_coinbase(tx))
+      {
+        CHECK_AND_ASSERT_MES(count_type_in_variant_container<extra_alias_entry>(tx.extra) == 0, false, "post-HF8: alias operations in miner txs are not allowed");
       }
     }
   }
@@ -8647,7 +8678,7 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
     if (!m_is_in_checkpoint_zone)
     {
       auto cleanup = [&](){ 
-        m_tx_pool.add_tx(tx, tvc, true, true);
+        //m_tx_pool.add_tx(tx, tvc, true, true);
         m_tx_pool.add_transaction_to_black_list(tx);
         purge_block_data_from_blockchain(bl, tx_processed_count); 
         bvc.m_verification_failed = true; 
@@ -8660,6 +8691,9 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
 
       CHECK_AND_ASSERT_MES_CUSTOM(check_tx_balance(tx, tx_id), false, cleanup(),
         "block " << id << ", tx " << tx_id << ": check_tx_balance failed");
+
+      CHECK_AND_ASSERT_MES_CUSTOM(verify_transacion_proofs_witness(tx), false, cleanup(),
+        "block " << id << ", tx " << tx_id << ": witness proof is invalid");
 
       CHECK_AND_ASSERT_MES_CUSTOM(verify_asset_surjection_proof(tx, tx_id), false, cleanup(),
         "block " << id << ", tx " << tx_id << ": verify_asset_surjection_proof failed");
@@ -8675,9 +8709,9 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
       LOG_PRINT_L0("Block with id: " << id << " has at least one transaction (id: " << tx_id << ") with wrong inputs.");
       if (taken_from_pool)
       {
-        bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
+        //bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
         m_tx_pool.add_transaction_to_black_list(tx);
-        CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
+        //CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
       }
       purge_block_data_from_blockchain(bl, tx_processed_count);
       add_block_as_invalid(bl, id);
@@ -8701,9 +8735,9 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
        if (taken_from_pool)
        {
          currency::tx_verification_context tvc = AUTO_VAL_INIT(tvc);
-         bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
+         //bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
          m_tx_pool.add_transaction_to_black_list(tx);
-         CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
+         //CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
        }
        purge_block_data_from_blockchain(bl, tx_processed_count);
        bvc.m_verification_failed = true;
@@ -10078,9 +10112,15 @@ bool blockchain_storage::validate_alt_block_ms_input(const transaction& input_tx
     for (auto& tx_id : b.tx_hashes)
     {
       std::shared_ptr<transaction> tx_ptr;
-      r = get_transaction_from_pool_or_db(tx_id, tx_ptr, split_height);
-      CHECK_AND_ASSERT_MES(r, false, "can't get transaction " << tx_id << " for alt block " << get_block_hash(b) << " height " << bei.height << ", split height is " << split_height);
-      transaction& tx = *tx_ptr;
+      // an alt block keeps its txs with it (onboard_transactions), the pool may have no copy of them
+      const transactions_map& onboard_txs = (*it)->second.onboard_transactions;
+      auto ob_it = onboard_txs.find(tx_id);
+      if (ob_it == onboard_txs.end())
+      {
+        r = get_transaction_from_pool_or_db(tx_id, tx_ptr, split_height);
+        CHECK_AND_ASSERT_MES(r, false, "can't get transaction " << tx_id << " for alt block " << get_block_hash(b) << " height " << bei.height << ", split height is " << split_height);
+      }
+      const transaction& tx = ob_it == onboard_txs.end() ? *tx_ptr : ob_it->second;
       CHECK_AND_ASSERT_MES(tx_altchain_checker(tx, tx_id), false, "tx_altchain_checker failed for tx " << tx_id);
       if (output_found)
         return true; // g3, g4, g5

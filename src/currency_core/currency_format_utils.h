@@ -365,8 +365,12 @@ namespace currency
 
   bool sign_multisig_input_in_tx(currency::transaction& tx, size_t ms_input_index, const currency::account_keys& keys, const currency::transaction& source_tx, bool *p_is_input_fully_signed = nullptr);
 
-  bool sign_extra_alias_entry(extra_alias_entry& ai, const crypto::public_key& pkey, const crypto::secret_key& skey);
-  crypto::hash get_sign_buff_hash_for_alias_update(const extra_alias_entry& ai);
+  crypto::hash get_sign_buff_hash_for_alias_update_legacy(const extra_alias_entry& eae);
+  bool sign_extra_alias_entry(const crypto::public_key& pkey, const crypto::secret_key& skey, size_t tx_hardfork_id, extra_alias_entry& eae);
+  bool generate_alias_operation_proof(bool registration, const crypto::hash& tx_id, const crypto::secret_key& skey, const extra_alias_entry& eae, transaction& tx);
+  bool verify_alias_operation_proof(const transaction& tx, const crypto::hash& tx_id, const extra_alias_entry& eae, const extra_alias_entry_base* ae_last_item_p, const crypto::public_key* alias_validation_pubkey_p);
+  bool has_alias_update_operation(const transaction& tx);
+  std::string get_alias_sign_or_proof_as_str(const transaction& tx);
   bool add_tx_extra_alias(transaction& tx, const extra_alias_entry& alinfo);
   bool parse_and_validate_tx_extra(const transaction& tx, tx_extra_info& extra);
   bool parse_and_validate_tx_extra(const transaction& tx, crypto::public_key& tx_pub_key);
@@ -552,7 +556,7 @@ namespace currency
   // the part of a block (bytes) that a block template leaves for the miner tx
   inline size_t get_coinbase_blob_reserved_size(bool hf6_active)
   {
-    return hf6_active ? CURRENCY_COINBASE_BLOB_RESERVED_SIZE_HF6 : CURRENCY_COINBASE_BLOB_RESERVED_SIZE;
+    return hf6_active ? 0 : CURRENCY_COINBASE_BLOB_RESERVED_SIZE;
   }
   // the biggest size of a tx (bytes) that tx pool accepts: such a tx fits an empty block template without leaving the full reward zone;
   // it's a soft rule of tx_memory_pool::add_tx() that wallets follow, the consensus limit is still CURRENCY_MAX_TRANSACTION_BLOB_SIZE

@@ -294,6 +294,10 @@ void pos_block_builder::step5_sign(const currency::tx_source_entry& se, const cu
     r = generate_tx_balance_proof(miner_tx_id, m_miner_tx_tgc, m_block_reward, m_block.miner_tx);
     CHECK_AND_ASSERT_THROW_MES(r, "generate_tx_balance_proof failed");
 
+    // the signature and all the proofs are in place, seal the tx (HF8+, does nothing for earlier txs)
+    r = generate_transacion_proofs_witness(m_block.miner_tx, m_miner_tx_tgc);
+    CHECK_AND_ASSERT_THROW_MES(r, "generate_transacion_proofs_witness failed");
+
     //err = 0;
     //r = crypto::zarcanum_verify_proof(hash_for_zarcanum_sig, m_context.kernel_hash, ring, m_context.last_pow_block_id_hashed, m_context.sk.kimage, m_context.basic_diff, sig, &err);
     //CHECK_AND_ASSERT_THROW_MES(r, "zarcanum_verify_proof failed, err: " << (int)err);

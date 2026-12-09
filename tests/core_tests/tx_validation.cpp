@@ -1473,8 +1473,8 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
   MAKE_NEXT_BLOCK_TX1(events, blk_3b_bad, blk_2b, miner_acc, tx_1);
   // make sure top block wasn't changed
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_2b));
-  // make sure tx_1 is still in the pool
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1))
+  // tx_1 failed as a part of a block, so it is blacklisted and removed from the pool
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0))
 
   //
   // chain C
@@ -1488,7 +1488,11 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
   //          \- (1c)- (2c)- (3c)-              <- chain C
   //             tx_1
 
-  // should pass as tx_1 can be added to any block on height 21 (it's not yet expired on that height)
+  // should pass as tx_1 can be added to any block on height 21 (it's not yet expired on that height);
+  // tx_1 is not in the pool anymore, so the block carries it itself (as a block from the network does); being blacklisted doesn't matter for a block
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_1);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
   MAKE_NEXT_BLOCK_TX1(events, blk_1c, blk_0r, miner_acc, tx_1);
   MAKE_NEXT_BLOCK(events, blk_2c, blk_1c, miner_acc);
   MAKE_NEXT_BLOCK(events, blk_3c, blk_2c, miner_acc); // <- should trigger chain switching
@@ -1509,14 +1513,13 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
   //          \- (1c)- (2c)- (3c)-              <- chain C
   //             tx_1
 
-  // should pass as tx_1 can be added to any block on height 21 (it's not yet expired on that height)
   MAKE_NEXT_BLOCK(events, blk_3b, blk_2b, miner_acc);
   MAKE_NEXT_BLOCK(events, blk_4b, blk_3b, miner_acc); // <- should trigger chain switching
 
   // make sure the chain switching was ok
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_4b));
-  // tx_1 should be popped out to the pool again
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1))
+  // tx_1 is popped from the blockchain, but it doesn't return to the pool: it is blacklisted (and expired on chain B anyway)
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0))
 
 
   return true;
@@ -1526,10 +1529,24 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
 
 bool tx_key_image_pool_conflict::generate(std::vector<test_event_entry>& events) const
 {
-  // Test idea: check tx that is stuck in tx pool because one on its key images is already spent in the blockchain
-  // 1) if it's linked to an alt block -- tx will not be removed as long as linked alt block exists (in order to be able to switch)
-  // 2) if it's not linked to an alt block -- it will be removed after CONFLICT_KEY_IMAGE_SPENT_DEPTH_TO_REMOVE_TX_FROM_POOL confirmations of conflicted tx
-  //    or it will be removed once tx is old enough (CURRENCY_MEMPOOL_TX_LIVETIME)
+  // Test idea: check tx that is stuck in tx pool because one of its key images is already spent in the blockchain:
+  // 1) it is removed after CONFLICT_KEY_IMAGE_SPENT_DEPTH_TO_REMOVE_TX_FROM_POOL confirmations of the conflicting tx;
+  //    being linked to an alt block does not keep it in the pool, because an alt block carries its txs with it (onboard txs)
+  // 2) it is blacklisted and removed from the pool at once when it comes as a part of a block (the block is rejected)
+  // 3) it is removed once it is old enough (CURRENCY_MEMPOOL_TX_LIVETIME)
+  // Each case has its own pair of txs spending the same output: one tx goes to the pool, then the other one comes inside a block.
+  //
+  //  0 ... 13    14    15 ... 65    66    67          <- height
+  // (0 )- (0r)- (1 )- (2 )- (2r)- (3 )- (4 )          <- main chain
+  //         |   tx_0          |   tx_2  tx_4
+  //         |                 |       \ !4b!          <- rejected: tx_3 uses the key image of tx_2
+  //         |                 |         tx_3
+  //         |                  \- (3a)                <- alt block
+  //         |                     tx_3
+  //          \- (1a)                                  <- alt block
+  //             tx_1
+  //
+  // in the pool: tx_1 (case 1), tx_3 (case 2), tx_5 (case 3)
 
   bool r = false;
 
@@ -1539,112 +1556,139 @@ bool tx_key_image_pool_conflict::generate(std::vector<test_event_entry>& events)
 
   REWIND_BLOCKS_N(events, blk_0r, blk_0, m_miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 3);
 
-  // make tx_0 : miner -> bob
-  std::vector<tx_source_entry> sources;
-  std::vector<tx_destination_entry> destinations;
-  r = fill_tx_sources_and_destinations(events, blk_0r, m_miner_acc.get_keys(), bob_acc.get_public_address(), MK_TEST_COINS(1), TESTS_DEFAULT_FEE, 0, sources, destinations);
-  CHECK_AND_ASSERT_MES(r, false, "fill_tx_sources_and_destinations failed");
-  transaction tx_0{};
-  r = construct_tx(m_miner_acc.get_keys(), sources, destinations, events, this, tx_0);
-  CHECK_AND_ASSERT_MES(r, false, "construct_tx failed");
-  LOG_PRINT_YELLOW("tx_0 = " << get_transaction_hash(tx_0), LOG_LEVEL_0);
-  // do not push tx_0 into events yet
+  // makes two txs (miner -> bob) that spend the same output, i.e. use the same key image
+  auto make_conflicting_txs = [&](const block& head, transaction& tx_for_block, transaction& tx_for_pool) -> bool
+  {
+    std::vector<tx_source_entry> sources;
+    std::vector<tx_destination_entry> destinations;
+    bool res = fill_tx_sources_and_destinations(events, head, m_miner_acc.get_keys(), bob_acc.get_public_address(), MK_TEST_COINS(1), TESTS_DEFAULT_FEE, 0, sources, destinations);
+    CHECK_AND_ASSERT_MES(res, false, "fill_tx_sources_and_destinations failed");
+    res = construct_tx(m_miner_acc.get_keys(), sources, destinations, events, this, tx_for_block);
+    CHECK_AND_ASSERT_MES(res, false, "construct_tx failed");
 
-  // tx_1 spends the same key image as tx_0
-  transaction tx_1 = tx_0;
-  keypair kp = keypair::generate();
-  // change tx pub key to end up with different tx hash
-  update_or_add_field_to_extra(tx_1.extra, kp.pub);
-  r = resign_tx(m_miner_acc.get_keys(), sources, tx_1);
-  CHECK_AND_ASSERT_MES(r, false, "resign_tx failed");
+    tx_for_pool = tx_for_block;
+    keypair kp = keypair::generate();
+    // change tx pub key to end up with different tx hash
+    update_or_add_field_to_extra(tx_for_pool.extra, kp.pub);
+    res = resign_tx(m_miner_acc.get_keys(), sources, tx_for_pool);
+    CHECK_AND_ASSERT_MES(res, false, "resign_tx failed");
+    return true;
+  };
+
+  //
+  // case 1: a stuck tx is removed from the pool as soon as its key image is spent deep enough in the blockchain,
+  // even if the tx is linked to an alt block
+  //
+
+  transaction tx_0{}, tx_1{};
+  r = make_conflicting_txs(blk_0r, tx_0, tx_1);
+  CHECK_AND_ASSERT_MES(r, false, "make_conflicting_txs failed");
+  LOG_PRINT_YELLOW("tx_0 = " << get_transaction_hash(tx_0), LOG_LEVEL_0);
   LOG_PRINT_YELLOW("tx_1 = " << get_transaction_hash(tx_1), LOG_LEVEL_0);
 
-  // tx_2 spends the same key image as tx_0
-  transaction tx_2 = tx_0;
-  kp = keypair::generate();
-  // change tx pub key to end up with different tx hash
-  update_or_add_field_to_extra(tx_2.extra, kp.pub);
-  r = resign_tx(m_miner_acc.get_keys(), sources, tx_2);
-  CHECK_AND_ASSERT_MES(r, false, "resign_tx failed");
-  LOG_PRINT_YELLOW("tx_2 = " << get_transaction_hash(tx_2), LOG_LEVEL_0);
-
   events.push_back(tx_1);
-
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
-  // as long as tx_0 is using the same key image as tx_1, tx_0 and tx_2 can't be added to the pool atm
-  // make sure that it's true
+  // as long as tx_1 is in the pool, tx_0 can't be added to the pool: it uses the same key image
   DO_CALLBACK(events, "mark_invalid_tx");
   events.push_back(tx_0);
-  DO_CALLBACK(events, "mark_invalid_tx");
-  events.push_back(tx_2);
 
-  // however, tx_0 and tx_2 can be added with kept_by_block flag (to simulate it's going with blk_1)
+  // however, tx_0 can come inside a block: blk_1 puts tx_0 to the blockchain
   events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
   events.push_back(tx_0);
-  events.push_back(tx_2);
   events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-  
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  // make a block with tx_0 and put tx_0 to the blockchain
   MAKE_NEXT_BLOCK_TX1(events, blk_1, blk_0r, m_miner_acc, tx_0);
 
+  // tx_1 is still in the pool
+  // it can never be added to any block as long as blk_1 is in the blockchain due to key image conflict
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
-  // tx_1 and tx_2 is still in the pool
-  // it can never be added to any block as long as blk_1 is in the blockchain due to key image conflict
-
-  DO_CALLBACK(events, "mark_invalid_block");
-  MAKE_NEXT_BLOCK_TX1(events, blk_2_bad, blk_1, m_miner_acc, tx_1);
-
-  // add tx_1 to alt block, it should go well
+  // add tx_1 to alt block, it should go well: the alt block takes its own copy of tx_1 from the pool
   MAKE_NEXT_BLOCK_TX1(events, blk_1a, blk_0r, m_miner_acc, tx_1);
 
   // however, it does not remove tx from the pool
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
-  //
-  // make sure stuck tx will be removed from the pool when it's too old
-  //
-  
   MAKE_NEXT_BLOCK(events, blk_2, blk_1, m_miner_acc);
 
-  // remove_stuck_txs should not remove anything, tx_1 and tx_2 should be in the pool
-  DO_CALLBACK(events, "remove_stuck_txs");
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  // shift time by CURRENCY_MEMPOOL_TX_LIVETIME
-  events.push_back(event_core_time(CURRENCY_MEMPOOL_TX_LIVETIME + 1, true));
-
-  // remove_stuck_txs should have removed tx_2 because it's too old
-  DO_CALLBACK(events, "remove_stuck_txs");
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  //
-  // make sure stuck tx will be removed from the pool as soon as one of its key images is spent deep enough in the blockchain
-  // (even if it's not too old to be removed by age)
-  //
-  
-  MAKE_NEXT_BLOCK(events, blk_3, blk_2, m_miner_acc);
-
-  // re-add tx_2 with kept_by_block flag
-  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
-  events.push_back(tx_2);
-  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  // remove_stuck_txs should not remove anything, tx_1 and tx_2 should be in the pool
+  // remove_stuck_txs should not remove anything: tx_1 is not old, and its key image is not spent deep enough yet
   DO_CALLBACK(events, "remove_stuck_txs");
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
   // rewind 50 blocks so tx_0 spending its key image will be deep enough
-  REWIND_BLOCKS_N_WITH_TIME(events, blk_3r, blk_3, m_miner_acc, 50);
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_2r, blk_2, m_miner_acc, 50);
 
-  // remove_stuck_txs should remove only tx_2 and left tx_1 (linked to alt block)
+  // remove_stuck_txs removes tx_1, although it is linked to the alt block blk_1a
+  DO_CALLBACK(events, "remove_stuck_txs");
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+
+  //
+  // case 2: a stuck tx that comes as a part of a block is blacklisted and removed from the pool at once
+  //
+
+  transaction tx_2{}, tx_3{};
+  r = make_conflicting_txs(blk_2r, tx_2, tx_3);
+  CHECK_AND_ASSERT_MES(r, false, "make_conflicting_txs failed");
+  LOG_PRINT_YELLOW("tx_2 = " << get_transaction_hash(tx_2), LOG_LEVEL_0);
+  LOG_PRINT_YELLOW("tx_3 = " << get_transaction_hash(tx_3), LOG_LEVEL_0);
+
+  events.push_back(tx_3);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // blk_3 carries tx_2 and puts it to the blockchain, tx_3 gets stuck in the pool
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_2);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2r, m_miner_acc, tx_2);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // a block with tx_3 is rejected due to key image conflict
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_4b_bad, blk_3, m_miner_acc, tx_3);
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_3));
+
+  // tx_3 failed as a part of a block, so it is blacklisted and removed from the pool
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+
+  // an alt block with tx_3 is still fine, but now it has to carry tx_3 itself (as a block from the network does)
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_3);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  MAKE_NEXT_BLOCK_TX1(events, blk_3a, blk_2r, m_miner_acc, tx_3);
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_3));
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+
+  //
+  // case 3: a stuck tx is removed from the pool when it's too old
+  //
+
+  transaction tx_4{}, tx_5{};
+  r = make_conflicting_txs(blk_3, tx_4, tx_5);
+  CHECK_AND_ASSERT_MES(r, false, "make_conflicting_txs failed");
+  LOG_PRINT_YELLOW("tx_4 = " << get_transaction_hash(tx_4), LOG_LEVEL_0);
+  LOG_PRINT_YELLOW("tx_5 = " << get_transaction_hash(tx_5), LOG_LEVEL_0);
+
+  events.push_back(tx_5);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // blk_4 carries tx_4 and puts it to the blockchain, tx_5 gets stuck in the pool
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_4);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  MAKE_NEXT_BLOCK_TX1(events, blk_4, blk_3, m_miner_acc, tx_4);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // remove_stuck_txs should not remove anything: tx_5 is not old, and its key image is not spent deep enough yet
   DO_CALLBACK(events, "remove_stuck_txs");
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // move the core time so that tx_5 gets older than CURRENCY_MEMPOOL_TX_LIVETIME
+  // (absolute time: a relative shift counts from the real time, and the core time was already moved by REWIND_BLOCKS_N_WITH_TIME above)
+  events.push_back(event_core_time(blk_4.timestamp + CURRENCY_MEMPOOL_TX_LIVETIME + 1));
+
+  // remove_stuck_txs should have removed tx_5 because it's too old
+  DO_CALLBACK(events, "remove_stuck_txs");
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
 
   DO_CALLBACK(events, "print_tx_pool");
 

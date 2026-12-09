@@ -2474,6 +2474,107 @@ TEST(crypto, eddsa)
   return success;
 }
 
+TEST(crypto, is_pub_key_valid_nonzero)
+{
+  auto to_eddsa = [](const public_key& pk) { eddsa_public_key edpk{}; memcpy(edpk.data, &pk, sizeof edpk); return edpk; };
+
+  //
+  // ed25519: public_key, eddsa_public_key
+  //
+  public_key pk = c_point_G.to_public_key();
+  ASSERT_TRUE(is_pub_key_valid_nonzero(pk));
+  ASSERT_TRUE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+
+  for(size_t i = 0; i < 64; ++i)
+  {
+    pk = (scalar_t::random() * c_point_G).to_public_key();
+    ASSERT_TRUE(is_pub_key_valid_nonzero(pk));
+    ASSERT_TRUE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+  }
+
+  pk = c_point_0.to_public_key();
+  ASSERT_FALSE(is_pub_key_valid_nonzero(pk));
+  ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+
+  for(size_t i = 0, n = sizeof canonical_torsion_elements / sizeof canonical_torsion_elements[0]; i < n; ++i)
+  {
+    point_t tor;
+    ASSERT_TRUE(tor.from_string(canonical_torsion_elements[i].string));
+
+    pk = tor.to_public_key();
+    ASSERT_FALSE(is_pub_key_valid_nonzero(pk));
+    ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+
+    pk = (c_point_G + tor).to_public_key(); // G + torsion is not in the main subgroup, but it is not of a small order either
+    ASSERT_TRUE(is_pub_key_valid_nonzero(pk));
+    ASSERT_TRUE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+  }
+
+  for(size_t i = 0, n = sizeof noncanonical_torsion_elements / sizeof noncanonical_torsion_elements[0]; i < n; ++i)
+  {
+    ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(noncanonical_torsion_elements[i], pk));
+    ASSERT_FALSE(is_pub_key_valid_nonzero(pk));
+    ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+  }
+
+  // y having no corresponding x
+  point_t tmp;
+  public_key pk_off_curve{};
+  uint8_t y = 2;
+  for(; y != 0; ++y)
+  {
+    pk_off_curve.data[0] = static_cast<char>(y);
+    if (!tmp.from_public_key(pk_off_curve))
+      break;
+  }
+  ASSERT_TRUE(y != 0);
+  ASSERT_FALSE(is_pub_key_valid_nonzero(pk_off_curve));
+  ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk_off_curve)));
+
+  //
+  // secp256k1: eth_public_key
+  //
+  for(size_t i = 0; i < 64; ++i)
+  {
+    eth_secret_key eth_sk{};
+    eth_public_key eth_pk{};
+    ASSERT_TRUE(generate_eth_key_pair(eth_sk, eth_pk));
+    ASSERT_TRUE(is_pub_key_valid_nonzero(eth_pk));
+  }
+
+  struct eth_pub_key_case_t
+  {
+    const char* string;
+    bool valid;
+  };
+
+  // p = fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f
+  const eth_pub_key_case_t eth_pub_key_cases[] = {
+    {"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", true },  // G
+    {"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", true },  // -G
+    {"020000000000000000000000000000000000000000000000000000000000000001", true },  // x = 1
+    {"000000000000000000000000000000000000000000000000000000000000000000", false},  // all zeros
+    {"0079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 00
+    {"0179be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 01
+    {"0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 04 (uncompressed)
+    {"0679be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 06 (hybrid)
+    {"020000000000000000000000000000000000000000000000000000000000000000", false},  // x = 0, not on the curve
+    {"020000000000000000000000000000000000000000000000000000000000000005", false},  // x = 5, not on the curve
+    {"02fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f", false},  // x = p
+    {"02fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc30", false},  // x = p + 1, the same point as x = 1 if reduced
+    {"02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", false}   // x = 2^256 - 1
+  };
+
+  for(const eth_pub_key_case_t& c : eth_pub_key_cases)
+  {
+    eth_public_key eth_pk{};
+    ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(c.string, eth_pk));
+    CHECK_AND_ASSERT_MES(is_pub_key_valid_nonzero(eth_pk) == c.valid, false, "unexpected result for " << c.string);
+  }
+
+  return true;
+}
+
 
 ////////////////////////////////////////////////////////////////////////////////
 // #include "crypto_tests_ml2s.h"

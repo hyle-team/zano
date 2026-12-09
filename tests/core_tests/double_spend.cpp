@@ -22,17 +22,19 @@ bool gen_double_spend_in_different_chains::generate(std::vector<test_event_entry
 {
   INIT_DOUBLE_SPEND_TEST();
 
-  SET_EVENT_VISITOR_SETT(events, event_visitor_settings::set_txs_kept_by_block, true);
   MAKE_TX(events, tx_1, bob_account, alice_account, send_amount / 2 - TESTS_DEFAULT_FEE, blk_1);
   events.pop_back();
   MAKE_TX(events, tx_2, bob_account, alice_account, send_amount - TESTS_DEFAULT_FEE, blk_1);
   events.pop_back();
 
   // Main chain
+  // tx_1 goes through the tx pool and passes all its checks: only such a tx returns to the pool when its block is popped
   events.push_back(tx_1);
   MAKE_NEXT_BLOCK_TX1(events, blk_2, blk_1r, miner_account, tx_1);
 
   // Alternative chain
+  // tx_2 spends the same output as tx_1, so it can only come with its block
+  SET_EVENT_VISITOR_SETT(events, event_visitor_settings::set_txs_kept_by_block, true);
   events.push_back(tx_2);
   MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_1r, miner_account, tx_2);
   // Switch to alternative chain
@@ -54,6 +56,7 @@ bool gen_double_spend_in_different_chains::check_double_spend(currency::core& c,
   std::vector<block> blocks(block_list.begin(), block_list.end());
   CHECK_EQ(expected_blockchain_height, blocks.size());
 
+  // tx_1 has returned to the pool from the popped block blk_2 (it was in the pool before, so it is known to the pool)
   CHECK_EQ(1, c.get_pool_transactions_count());
   CHECK_EQ(1, c.get_alternative_blocks_count());
 

@@ -977,11 +977,9 @@ static bool run_one_test_job(const std::string& test_name, const std::function<b
   if (!ok)
   {
     failed_tests.insert(test_name);
-    LOCAL_ASSERT(false);
-
-    const uint32_t procs = command_line::get_arg(g_vm, chaingen_args::arg_processes);
-    if (procs > 1 && wid >= 0 && g_shm_state)
+    if (publish_status)
       g_shm_state->record_fail(static_cast<uint32_t>(wid), test_name.c_str());
+    LOCAL_ASSERT(false);
 
     if (stop_on_first_fail)
       skip_all_till_the_end = true;
@@ -1010,9 +1008,6 @@ static bool run_registered_tests(bool& stop_on_first_fail, bool& skip_all_till_t
     }
     return all_ok;
   }
-
-  if (!g_shm_state)
-    return all_ok;
 
   while (!skip_all_till_the_end)
   {
@@ -1137,7 +1132,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gen_alias_same_alias_in_tx_pool, "3-*");   
     GENERATE_AND_PLAY_HF(gen_alias_switch_and_tx_pool, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_update_after_addr_changed, "3-*");
-    GENERATE_AND_PLAY_HF(gen_alias_blocking_reg_by_invalid_tx, "3-*");
+    GENERATE_AND_PLAY_HF(gen_alias_blocking_reg_by_invalid_tx, "3-7"); // HF8+: such a tx is rejected by the tx pool
     GENERATE_AND_PLAY_HF(gen_alias_blocking_update_by_invalid_tx, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_reg_with_locked_money, "*");
     GENERATE_AND_PLAY_HF(gen_alias_too_small_reward, "3-*");
@@ -1150,6 +1145,11 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gen_alias_default_alias, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_default_alias_last_alias_reorg, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_default_alias_info_update, "3-*");
+    GENERATE_AND_PLAY_HF(gen_alias_update_replay, "8-*");
+    GENERATE_AND_PLAY_HF(gen_alias_invalid_operation_proof, "8-*");
+    GENERATE_AND_PLAY(gen_alias_hf8_signature_switch);
+    GENERATE_AND_PLAY_HF(gen_alias_hf8_entry_restrictions, "8-*");
+    GENERATE_AND_PLAY_HF(gen_alias_and_checkpoints, "7-*");
 
     GENERATE_AND_PLAY(gen_wallet_basic_transfer);
     GENERATE_AND_PLAY(gen_wallet_refreshing_on_chain_switch);
@@ -1257,6 +1257,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(chain_switching_when_out_spent_in_alt_chain_mixin, "3-*");
     GENERATE_AND_PLAY_HF(chain_switching_when_out_spent_in_alt_chain_ref_id, "3-4");
     GENERATE_AND_PLAY_HF(alt_chain_and_block_tx_fee_median, "3-*");
+    GENERATE_AND_PLAY_HF(chain_switch_with_txs_absent_in_pool, "7-*");
 
     // miscellaneous tests
     GENERATE_AND_PLAY(test_blockchain_vs_spent_keyimges);
@@ -1450,6 +1451,11 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gw_nonce_template_size_caps, "8-*");
     GENERATE_AND_PLAY_HF(gw_nonce_reorg_and_pool, "8-*");
 
+    // tx proofs witness (HF8): tx pool, blocks, chain switch, coinbase, activation (played in callbacks)
+    GENERATE_AND_PLAY_HF(tx_proofs_witness_pool_and_blocks, "8-*");
+    GENERATE_AND_PLAY_HF(tx_proofs_witness_coinbase, "8-*");
+    GENERATE_AND_PLAY(tx_proofs_witness_hf8_activation);
+
     GENERATE_AND_PLAY_HF(isolate_auditable_and_proof, "2-*");
     
     GENERATE_AND_PLAY(zarcanum_basic_test);
@@ -1625,8 +1631,11 @@ int main(int argc, char* argv[])
   else
     g_runner.reset();
 
-  if (is_worker && multiprocess_enabled)
+  if (is_worker)
+  {
     init_shared_fail_report_if_needed();
+    CHECK_AND_ASSERT_MES(g_shm_state != nullptr, 1, "Worker could not attach to multiprocess shared memory");
+  }
 
   bool skip_all_till_the_end = false;
   size_t tests_count = 0;

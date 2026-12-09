@@ -1107,6 +1107,10 @@ bool test_generator::construct_block_gentime_with_coinbase_cb(const currency::bl
   if (!cb(miner_tx, tx_sec_key))
     return false;
 
+  // the callback may have changed anything in the coinbase tx, so it is sealed again (HF8+, does nothing for earlier txs)
+  r = currency::generate_transacion_proofs_witness(miner_tx, tx_sec_key.sec, tx_sec_key.pub);
+  CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+
   currency::wide_difficulty_type diff = get_difficulty_for_next_block(prev_id, true);
   r = construct_block_manually(b, prev_block, acc, 
     test_generator::block_fields::bf_miner_tx| test_generator::block_fields::bf_major_ver | test_generator::block_fields::bf_minor_ver,

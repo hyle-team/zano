@@ -44,6 +44,8 @@
 #include "hf_booster_tests.h"
 #include "gw_address_altchain_test.h"
 #include "gw_nonce_tests.h"
+#include "tx_proofs_witness_tests.h"
+#include "alt_block_txs_and_pool_tests.h"
 #include "isolate_auditable_and_proof.h"
 #include "zarcanum_test.h"
 #include "multiassets_test.h"

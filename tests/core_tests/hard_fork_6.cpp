@@ -1347,7 +1347,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
   r = sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = (gw_addr == m_gw_addr1_view.pub) ? m_gw_addr1_spend.sec : m_gw_addr2_spend.sec;
     return true;
-  }, tx_7);
+  }, tx_7, tx_key);
 
   ADD_CUSTOM_EVENT(events, tx_7);
   MAKE_NEXT_BLOCK_TX1(events, blk_7, blk_6, miner_acc, tx_7);
@@ -1431,7 +1431,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
   r = sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = (gw_addr == m_gw_addr1_view.pub) ? m_gw_addr1_spend.sec : m_gw_addr2_spend.sec;
     return true;
-  }, tx_8);
+  }, tx_8, tx_key);
 
   ADD_CUSTOM_EVENT(events, tx_8);
   MAKE_NEXT_BLOCK_TX1(events, blk_8, blk_7r, miner_acc, tx_8);
@@ -1485,7 +1485,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
   r = sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = (gw_addr == m_gw_addr1_view.pub) ? m_gw_addr1_spend.sec : m_gw_addr2_spend.sec;
     return true;
-  }, tx_9);
+  }, tx_9, tx_key);
 
   ADD_CUSTOM_EVENT(events, tx_9);
   MAKE_NEXT_BLOCK_TX1(events, blk_9, blk_8r, miner_acc, tx_9);
@@ -1772,6 +1772,9 @@ bool hard_fork_6_coinbase_size_rules::generate(std::vector<test_event_entry>& ev
         r = generate_tx_balance_proof(tx_id, ogc, block_reward, miner_tx);
         CHECK_AND_ASSERT_MES(r, false, "generate_tx_balance_proof failed");
       }
+      // the prefix and the proofs have been changed, seal the tx again (HF8+, does nothing for earlier txs)
+      r = generate_transacion_proofs_witness(miner_tx, ogc);
+      CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
     }
 
     int flags = test_generator::bf_miner_tx | test_generator::bf_major_ver | test_generator::bf_minor_ver;
@@ -2376,7 +2379,7 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
     ftp.pevents_dispatcher = &ed_replace_fee_by_standard;
     finalized_tx ft{};
     CHECK_AND_ASSERT_MES(construct_tx(alice_acc.get_keys(), ftp, ft), false, "construct_tx failed");
-    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_spend_sec; return true; }, ft.tx));
+    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_spend_sec; return true; }, ft.tx, ft.one_time_key));
     tx = ft.tx;
     return true;
   };
@@ -2399,10 +2402,14 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
     DO_CALLBACK(events, "mark_invalid_block");
     MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_main, blk_6, miner_acc, std::list<transaction>({ tx }));
 
-    if (!pool_accepts)
+    if (pool_accepts)
     {
-      ADD_CUSTOM_EVENT(events, tx);
+      // the tx failed as a part of a block, so it is blacklisted and removed from the pool
+      DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+      events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
     }
+    // the alt block carries the tx itself (as a block from the network does)
+    ADD_CUSTOM_EVENT(events, tx);
     if (alt_accepts)
     {
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_5, miner_acc, std::list<transaction>({ tx }));
@@ -2416,14 +2423,7 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_5, miner_acc, std::list<transaction>({ tx }));
     }
 
-    if (pool_accepts)
-    {
-      DO_CALLBACK(events, "clear_tx_pool");
-    }
-    else
-    {
-      events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-    }
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
     DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
     DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_6));
     check_gw_balances_untouched();
@@ -2831,7 +2831,7 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   r = sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = gw_addr_spend.sec;
     return true;
-  }, tx_4);
+  }, tx_4, tx_key);
   CHECK_AND_ASSERT_MES(r, false, "sign_gw_inputs_in_tx failed");
 
   ADD_CUSTOM_EVENT(events, tx_4);
@@ -2898,7 +2898,7 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   r = sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& gw_spend_secret) -> bool {
     gw_spend_secret = gw_addr_spend.sec;
     return true;
-  }, tx_7);
+  }, tx_7, tx_key);
   CHECK_AND_ASSERT_MES(r, false, "sign_gw_inputs_in_tx failed");
 
   ADD_CUSTOM_EVENT(events, tx_6);
@@ -2915,9 +2915,13 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   MAKE_NEXT_BLOCK(events, blk_11b, blk_10b, miner_acc);
   MAKE_NEXT_BLOCK(events, blk_12b, blk_11b, miner_acc);
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_12b));
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(2));
+  // tx_6 returns to the pool; tx_7 came with blk_10 only and never passed the pool's checks, so it doesn't go to the pool
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
   check_gw_native_balances(gw_native_balance_b, 0);
 
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  ADD_CUSTOM_EVENT(events, tx_7); // delivered inside the block again
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_13b, blk_12b, miner_acc, std::list<transaction>({ tx_6, tx_7 }));
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_13b));
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
@@ -3082,7 +3086,7 @@ bool hard_fork_8_gw_input_composition::generate(std::vector<test_event_entry>& e
     CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key& gw_addr, crypto::secret_key& sec) -> bool {
       sec = gw_addr == gw_2_view.pub ? gw_2_spend.sec : gw_1_spend.sec;
       return true;
-    }, ft.tx));
+    }, ft.tx, ft.one_time_key));
     tx = ft.tx;
     return true;
   };
@@ -3297,7 +3301,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
     ftp.pevents_dispatcher = &ed_replace_fee_by_standard;
     finalized_tx ft{};
     CHECK_AND_ASSERT_MES(construct_tx(miner_acc.get_keys(), ftp, ft), false, "construct_tx failed");
-    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_1_spend.sec; return true; }, ft.tx));
+    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_1_spend.sec; return true; }, ft.tx, ft.one_time_key));
     CHECK_AND_ASSERT_EQ(count_type_in_variant_container<zc_tx_pub_key_proof>(ft.tx.proofs), 1);
     tx = ft.tx;
     tx_secret_key = ft.one_time_key;
@@ -3314,7 +3318,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
 
   // a bad tx is tried in the pool, in a main chain block on top of blk_5 and in an alt block on top of blk_4;
   // with a missing or invalid tx key proof (bad_proof) the alt block is accepted, two more empty alt blocks trigger a chain switch,
-  // which must fail and leave the main chain and gw balances intact, and the tx is left in the pool
+  // which must fail and leave the main chain and gw balances intact; the tx never gets into the pool, as it comes with blocks only
   auto play_bad_tx = [&](const transaction& tx, bool bad_proof) {
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
@@ -3336,8 +3340,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4, miner_acc, std::list<transaction>({ tx }));
     }
     events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(bad_proof ? 1 : 0));
-    DO_CALLBACK(events, "clear_tx_pool");
+    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
     DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_5));
     check_gw_balances(gw_1_native_balance, gw_1_asset_balance, 0);
   };
