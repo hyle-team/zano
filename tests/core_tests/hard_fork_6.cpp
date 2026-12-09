@@ -2402,10 +2402,14 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
     DO_CALLBACK(events, "mark_invalid_block");
     MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_main, blk_6, miner_acc, std::list<transaction>({ tx }));
 
-    if (!pool_accepts)
+    if (pool_accepts)
     {
-      ADD_CUSTOM_EVENT(events, tx);
+      // the tx failed as a part of a block, so it is blacklisted and removed from the pool
+      DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+      events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
     }
+    // the alt block carries the tx itself (as a block from the network does)
+    ADD_CUSTOM_EVENT(events, tx);
     if (alt_accepts)
     {
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_5, miner_acc, std::list<transaction>({ tx }));
@@ -2419,14 +2423,7 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_5, miner_acc, std::list<transaction>({ tx }));
     }
 
-    if (pool_accepts)
-    {
-      DO_CALLBACK(events, "clear_tx_pool");
-    }
-    else
-    {
-      events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-    }
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
     DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
     DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_6));
     check_gw_balances_untouched();
@@ -2918,9 +2915,13 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   MAKE_NEXT_BLOCK(events, blk_11b, blk_10b, miner_acc);
   MAKE_NEXT_BLOCK(events, blk_12b, blk_11b, miner_acc);
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_12b));
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(2));
+  // tx_6 returns to the pool; tx_7 came with blk_10 only and never passed the pool's checks, so it doesn't go to the pool
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
   check_gw_native_balances(gw_native_balance_b, 0);
 
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  ADD_CUSTOM_EVENT(events, tx_7); // delivered inside the block again
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_13b, blk_12b, miner_acc, std::list<transaction>({ tx_6, tx_7 }));
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_13b));
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
@@ -3317,7 +3318,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
 
   // a bad tx is tried in the pool, in a main chain block on top of blk_5 and in an alt block on top of blk_4;
   // with a missing or invalid tx key proof (bad_proof) the alt block is accepted, two more empty alt blocks trigger a chain switch,
-  // which must fail and leave the main chain and gw balances intact, and the tx is left in the pool
+  // which must fail and leave the main chain and gw balances intact; the tx never gets into the pool, as it comes with blocks only
   auto play_bad_tx = [&](const transaction& tx, bool bad_proof) {
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
@@ -3339,8 +3340,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4, miner_acc, std::list<transaction>({ tx }));
     }
     events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(bad_proof ? 1 : 0));
-    DO_CALLBACK(events, "clear_tx_pool");
+    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
     DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_5));
     check_gw_balances(gw_1_native_balance, gw_1_asset_balance, 0);
   };

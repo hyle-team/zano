@@ -281,6 +281,10 @@ bool gen_wallet_refreshing_on_chain_switch::generate(std::vector<test_event_entr
 
   // switch the chain back and make sure tx_1 now can be added to a block
   MAKE_NEXT_BLOCK(events, blk_2, blk_1, miner_acc);
+  // tx_1 failed as a part of blk_3a, so it is blacklisted and removed from the pool: blk_3 has to carry tx_1 itself (as a block from the network does)
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_1);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
   MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2, miner_acc, tx_1);
 
   //  0   ...  10    11    12          <- blockchain height
@@ -4125,7 +4129,8 @@ bool block_template_blacklist_test::c1(currency::core& c, size_t ev_index, const
 
   broken_tx.signatures.resize(broken_tx.signatures.size() - 1);
   //manually add completely broken tx to pool
-  c.get_tx_pool().do_insert_transaction(broken_tx, get_transaction_hash(broken_tx), currency::get_object_blobsize(broken_tx), false, get_tx_fee(broken_tx), c.get_block_id_by_height(0), 0, false);
+  currency::tx_verification_context broken_tx_tvc{};
+  c.get_tx_pool().do_insert_transaction(broken_tx, get_transaction_hash(broken_tx), currency::get_object_blobsize(broken_tx), false, get_tx_fee(broken_tx), c.get_block_id_by_height(0), 0, false, broken_tx_tvc);
   
   CHECK_AND_ASSERT_MES(c.get_tx_pool().get_transactions_count() == 2, false, "wrong tx count");
   

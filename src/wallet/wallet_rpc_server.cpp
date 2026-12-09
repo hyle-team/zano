@@ -1078,9 +1078,12 @@ namespace tools
     }
     std::string tx_signed_blob;
     w.get_wallet()->sign_transfer(tx_unsigned_blob, tx_signed_blob, tx);
-
+    
     res.tx_signed_hex = epee::string_tools::buff_to_hex_nodelimer(tx_signed_blob);
     res.tx_hash = epee::string_tools::pod_to_hex(currency::get_transaction_hash(tx));
+
+    std::string raw_tx_signed_blob = t_serializable_object_to_blob(tx);
+    res.tx_raw_hex = epee::string_tools::buff_to_hex_nodelimer(raw_tx_signed_blob); 
     WALLET_RPC_CATCH_TRY_ENTRY();
     return true;
   }

@@ -379,6 +379,7 @@ namespace currency
   bool generate_transacion_proofs_witness(transaction& tx, const tx_generation_context& ctx);
   bool generate_transacion_proofs_witness(transaction& tx, const crypto::secret_key& tx_secret_key, const crypto::public_key& tx_public_key = currency::null_pkey);
   bool verify_transacion_proofs_witness(const transaction& tx);
+  bool get_transaction_raw_hash(const transaction& tx, crypto::hash& h);
 
 
 } // namespace currency
