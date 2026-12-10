@@ -184,6 +184,13 @@ struct wallet_rpc_sweep_below : public wallet_test
   bool c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
 };
 
+struct wallet_rpc_zc_transfer_decoy_policy : public wallet_test
+{
+  wallet_rpc_zc_transfer_decoy_policy();
+  bool generate(std::vector<test_event_entry>& events) const;
+  bool c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+};
+
 struct wallet_rpc_sweep_below_wo_native : public wallet_test
 {
   wallet_rpc_sweep_below_wo_native();
