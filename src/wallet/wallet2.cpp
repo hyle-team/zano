@@ -5014,7 +5014,7 @@ bool wallet2::proxy_to_daemon(const std::string& uri, const std::string& body, i
 }
 //----------------------------------------------------------------------------------------------------
 void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::vector<out_entry>& noncb_candidates, size_t wanted_decoys_count,
-  uint64_t real_gindex, decoy_selection_generator::dist_kind mode, std::vector<out_entry>& decoy_storage_out, bool allow_rand_opposite)
+  uint64_t real_gindex, decoy_selection_generator::dist_kind mode, std::vector<out_entry>& decoy_storage_out, bool real_is_opposite_class)
 {
   decoy_storage_out.clear();
 
@@ -5046,14 +5046,24 @@ void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::ve
 
   size_t pref_cur = 0, opp_cur = 0;
 
+  size_t opposite_wanted = 0;
+  do
+  {
+    opposite_wanted = 0;
+    for (size_t i = 0; i < wanted_decoys_count; ++i)
+      if ((crypto::rand<uint32_t>() % 100) < WALLET_NONCB_SET_PROB_PERCENT)
+        ++opposite_wanted;
+  } while (real_is_opposite_class && wanted_decoys_count > 0 && opposite_wanted == 0);
+
+  // the real input fills the first rolled slot of its class
+  if (real_is_opposite_class && opposite_wanted > 0)
+    --opposite_wanted;
+
+  while (decoy_storage_out.size() < wanted_decoys_count && opposite_wanted > 0 && take_next_unique(opposite, opp_cur))
+    --opposite_wanted;
+
   while (decoy_storage_out.size() < wanted_decoys_count)
   {
-    const bool roll_opposite = allow_rand_opposite && opp_cur < opposite.size(); // is opposite pool have smth to take
-
-    if(roll_opposite && ((crypto::rand<uint32_t>() % 100) < WALLET_NONCB_SET_PROB_PERCENT) && take_next_unique(opposite, opp_cur))
-      continue;
-
-
     if (take_next_unique(preferred, pref_cur))
       continue;
 
@@ -5294,8 +5304,8 @@ void wallet2::distribute_decoys_and_build_sources(const currency::COMMAND_RPC_GE
           /* entry_allowed */ [&](const out_entry& /*oe*/)                  { return true; },
           coinbase_candidates, noncb_candidates);
 
-        const bool allow_rand_opposite = td.is_zc() && !currency::is_coinbase(td.m_ptx_wallet_info->m_tx);
-        pick_decoys_from_pools(coinbase_candidates, noncb_candidates, plan.target_decoy_count, td.m_global_output_index, decoy_selection_generator::dist_kind::regular, local_decoys, allow_rand_opposite);
+        const bool real_is_opposite_class = td.is_zc() && currency::is_coinbase(td.m_ptx_wallet_info->m_tx);
+        pick_decoys_from_pools(coinbase_candidates, noncb_candidates, plan.target_decoy_count, td.m_global_output_index, decoy_selection_generator::dist_kind::regular, local_decoys, real_is_opposite_class);
       }
     }
 
@@ -5428,8 +5438,8 @@ bool wallet2::prepare_pos_zc_input_and_ring(const transfer_details& td, const cu
       coinbase_candidates, noncb_candidates
     );
 
-    const bool allow_rand_opposite = currency::is_coinbase(td.m_ptx_wallet_info->m_tx);
-    pick_decoys_from_pools(coinbase_candidates, noncb_candidates, required_decoys_count, td.m_global_output_index, decoy_selection_generator::dist_kind::coinbase, decoy_storage, allow_rand_opposite);
+    const bool real_is_opposite_class = !currency::is_coinbase(td.m_ptx_wallet_info->m_tx);
+    pick_decoys_from_pools(coinbase_candidates, noncb_candidates, required_decoys_count, td.m_global_output_index, decoy_selection_generator::dist_kind::coinbase, decoy_storage, real_is_opposite_class);
 
     WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(decoy_storage.size() == required_decoys_count, "for PoS stake got less decoys than required: picked=" << decoy_storage.size() << " < " << required_decoys_count << " (coinbase_candidates=" << coinbase_candidates.size() << ", noncb_pool=" << noncb_candidates.size() << ")");
 

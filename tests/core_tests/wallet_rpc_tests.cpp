@@ -4,6 +4,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <set>
 #include <utility>
@@ -4839,9 +4840,12 @@ bool wallet_rpc_zc_transfer_decoy_policy::c1(currency::core& c, size_t ev_index,
   constexpr size_t samples = 1024;
   constexpr size_t total_decoys = samples * decoy_count;
   size_t normal_coinbase_total = 0, reward_coinbase_total = 0;
-  size_t normal_coinbase_first = 0;
+  std::vector<size_t> normal_rings_by_coinbase(decoy_count + 2), reward_rings_by_coinbase(decoy_count + 2);
+  size_t normal_coinbase_first = 0, reward_coinbase_first = 0;
   size_t coinbase_decoys = 0;
   {
+    // The full ring dump is logged at level 1.
+    log_level_scope_changer sampling_log_level(LOG_LEVEL_0);
     random_state_test_restorer random_state;
     // prepare the rings without signing each sample
     for (uint64_t seed = 0; seed < samples; ++seed)
@@ -4849,52 +4853,70 @@ bool wallet_rpc_zc_transfer_decoy_policy::c1(currency::core& c, size_t ev_index,
       CHECK_AND_ASSERT_MES(prepare_and_count(*alice_wallet, *alice_proxy, alice_indices, seed, coinbase_decoys),
         false, "ordinary transfer preparation failed for seed " << seed);
       normal_coinbase_total += coinbase_decoys;
+      ++normal_rings_by_coinbase[coinbase_decoys];
       if (seed == 0)
         normal_coinbase_first = coinbase_decoys;
+      // Both wallets start with the same draw, but Bob rerolls a zero draw.
+      const size_t first_draw_coinbase = coinbase_decoys;
       CHECK_AND_ASSERT_MES(prepare_and_count(*bob_wallet, *bob_proxy, bob_indices, seed, coinbase_decoys),
         false, "reward-funded transfer preparation failed for seed " << seed);
+      if (first_draw_coinbase > 0)
+        CHECK_AND_ASSERT_EQ(coinbase_decoys + 1, first_draw_coinbase);
       reward_coinbase_total += coinbase_decoys;
+      ++reward_rings_by_coinbase[coinbase_decoys + 1]; // includes the real coinbase output
+      if (seed == 0)
+        reward_coinbase_first = coinbase_decoys;
     }
   }
 
-  const auto log_composition = [&](const char* name, size_t coinbase_total, unsigned expected_coinbase_pct)
+  const auto log_composition = [&](const char* real_class, size_t coinbase_total, double expected_coinbase_pct,
+    const std::vector<size_t>& rings_by_visible_coinbase)
   {
     const size_t ordinary_total = total_decoys - coinbase_total;
-    LOG_PRINT_L3("DECOY_TEST_COMPOSITION case=" << name << " sample=wallet_preparation rings=" << samples
+    LOG_PRINT_L0("DECOY_TEST_COMPOSITION case=spend_" << real_class << " sample=wallet_preparation real_class=" << real_class << " rings=" << samples
       << " decoys_per_ring=" << decoy_count << " total_decoys=" << total_decoys
       << " coinbase_decoys=" << coinbase_total << " ordinary_decoys=" << ordinary_total
       << " expected_coinbase_pct=" << expected_coinbase_pct << " expected_ordinary_pct=" << 100 - expected_coinbase_pct
       << " actual_coinbase_pct=" << 100.0 * coinbase_total / total_decoys
       << " actual_ordinary_pct=" << 100.0 * ordinary_total / total_decoys
-      << " available_coinbase=" << coinbase_indices.size() << " available_ordinary=" << ordinary_indices.size());
+      << " available_coinbase=" << coinbase_indices.size() << " available_ordinary=" << ordinary_indices.size()
+      << " ring_size=" << decoy_count + 1 << " rings_by_visible_coinbase=" << rings_by_visible_coinbase);
   };
-  log_composition("spend_ordinary", normal_coinbase_total, 5);
-  log_composition("spend_coinbase", reward_coinbase_total, 0);
+  // A reward-funded transfer accepts positive draws and fills the first coinbase slot with the real output.
+  const double nonzero_draw_probability = 1.0 - std::pow(0.95, decoy_count);
+  const double expected_reward_coinbase_pct = 100.0 * (0.05 / nonzero_draw_probability - 1.0 / decoy_count);
+  const double expected_single_coinbase_share = decoy_count * 0.05 * std::pow(0.95, decoy_count - 1) / nonzero_draw_probability;
+  log_composition("ordinary", normal_coinbase_total, 5, normal_rings_by_coinbase);
+  log_composition("coinbase", reward_coinbase_total, expected_reward_coinbase_pct, reward_rings_by_coinbase);
   const double normal_coinbase_pct = 100.0 * normal_coinbase_total / total_decoys;
   CHECK_AND_ASSERT_MES(normal_coinbase_pct >= 4 && normal_coinbase_pct <= 6, false,
     "ordinary transfer selected " << normal_coinbase_pct << "% coinbase decoys, expected about 5%");
-  CHECK_AND_ASSERT_EQ(reward_coinbase_total, 0);
+  const double reward_coinbase_pct = 100.0 * reward_coinbase_total / total_decoys;
+  CHECK_AND_ASSERT_MES(std::abs(reward_coinbase_pct - expected_reward_coinbase_pct) <= 0.5, false,
+    "reward-funded transfer selected " << reward_coinbase_pct << "% coinbase decoys, expected about " << expected_reward_coinbase_pct << "%");
+  const double single_coinbase_share = static_cast<double>(reward_rings_by_coinbase[1]) / samples;
+  CHECK_AND_ASSERT_MES(std::abs(single_coinbase_share - expected_single_coinbase_share) <= 0.06, false,
+    "reward-funded transfers with one visible coinbase: " << single_coinbase_share << ", expected about " << expected_single_coinbase_share);
 
   // also check one signed transfer from each wallet
   CHECK_AND_ASSERT_MES(transfer_and_count(ALICE_ACC_IDX, alice_indices, candidates, 0, coinbase_decoys), false, "signed ordinary transfer failed");
   CHECK_AND_ASSERT_EQ(coinbase_decoys, normal_coinbase_first);
   CHECK_AND_ASSERT_MES(transfer_and_count(BOB_ACC_IDX, bob_indices, candidates, 0, coinbase_decoys), false, "signed reward-funded transfer failed");
-  CHECK_AND_ASSERT_EQ(coinbase_decoys, 0);
+  CHECK_AND_ASSERT_EQ(coinbase_decoys, reward_coinbase_first);
 
-  // drop to 14 ordinary candidates to force one coinbase decoy
-  size_t kept_ordinary = 0;
+  // With no ordinary candidates the reward-funded transfer must fill the ring from the coinbase pool.
   for (auto& block : candidates.blocks_batches.front().blocks)
   {
     auto& outs = block.outs;
     outs.erase(std::remove_if(outs.begin(), outs.end(), [&](const auto& out)
-      { return ordinary_indices.count(out.global_amount_index) && ++kept_ordinary >= decoy_count; }), outs.end());
+      { return ordinary_indices.count(out.global_amount_index); }), outs.end());
   }
   CHECK_AND_ASSERT_MES(transfer_and_count(BOB_ACC_IDX, bob_indices, candidates, 0, coinbase_decoys), false, "coinbase fallback failed");
   LOG_PRINT_L3("DECOY_TEST_STATS test=wallet_rpc_zc_transfer_decoy_policy case=reward-funded-fallback"
-    << " available_coinbase=" << coinbase_indices.size() << " available_ordinary=" << std::min(kept_ordinary, decoy_count - 1)
+    << " available_coinbase=" << coinbase_indices.size() << " available_ordinary=0"
     << " selected_coinbase_decoys=" << coinbase_decoys << " selected_ordinary_decoys=" << decoy_count - coinbase_decoys
     << " ring_size=" << decoy_count + 1);
-  CHECK_AND_ASSERT_EQ(coinbase_decoys, 1);
+  CHECK_AND_ASSERT_EQ(coinbase_decoys, decoy_count);
   CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
   return true;
 }
