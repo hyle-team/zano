@@ -74,7 +74,6 @@ namespace currency
     bool print_utxo_distribution(const std::vector<std::string> &args);    
     bool show_blockchain_height(const std::vector<std::string> &args);
     bool show_wallet_bcheight(const std::vector<std::string> &args);    
-    bool transfer_impl(const std::vector<std::string> &args, uint64_t fee);
     bool transfer(const std::vector<std::string> &args);
     bool transfer_so(const std::vector<std::string> &args);
     bool resync_wallet(const std::vector<std::string> &args);    
@@ -108,6 +107,7 @@ namespace currency
     bool generate_ionic_swap_proposal(const std::vector<std::string> &args);
     bool get_ionic_swap_proposal_info(const std::vector<std::string> &args);
     bool accept_ionic_swap_proposal(const std::vector<std::string> &args);
+    bool transfer_impl(const std::vector<std::string> &args, tools::construct_tx_param& ctp);
 
     bool validate_wrap_status(uint64_t amount);
 
