@@ -1887,7 +1887,7 @@ bool parse_address_str(const std::string& address_arg, std::string& address, cry
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-bool simple_wallet::transfer_impl(const std::vector<std::string> &args_, uint64_t fee)
+bool simple_wallet::transfer_impl(const std::vector<std::string> &args_, tools::construct_tx_param& ctp)
 {
   CONFIRM_WITH_PASSWORD();
   SIMPLE_WALLET_BEGIN_TRY_ENTRY();
@@ -2093,13 +2093,11 @@ bool simple_wallet::transfer_impl(const std::vector<std::string> &args_, uint64_
 
 
 
-  tools::construct_tx_param ctp{};
   ctp.attachments = attachments;
   ctp.dsts = dsts;
   ctp.dust_policy = tools::tx_dust_policy(DEFAULT_DUST_THRESHOLD);
   ctp.extra = extra;
   ctp.fake_outputs_count = fake_outs_count;
-  ctp.fee = fee;
   ctp.shuffle = true;
   ctp.split_strategy_id = m_wallet->get_current_split_strategy();
   currency::finalized_tx ftx{};
@@ -2123,7 +2121,9 @@ bool simple_wallet::transfer_impl(const std::vector<std::string> &args_, uint64_
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::transfer(const std::vector<std::string> &args)
 {
-  return transfer_impl(args, m_wallet->get_core_runtime_config().tx_default_fee);
+  tools::construct_tx_param ctp{};
+  ctp.fee = m_wallet->get_core_runtime_config().tx_default_fee;
+  return transfer_impl(args, ctp);
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::transfer_so(const std::vector<std::string> &args)
@@ -2178,9 +2178,9 @@ bool simple_wallet::transfer_so(const std::vector<std::string> &args)
     return true;
   }
 
-  uint64_t fee = 0;
-  r = currency::parse_amount(args[1], fee);
-  if (!r || fee < TX_MINIMUM_FEE)
+  tools::construct_tx_param ctp{};
+  r = currency::parse_amount(args[1], ctp.fee);
+  if (!r || ctp.fee < TX_MINIMUM_FEE)
   {
     fail_msg_writer() << "invalid arguments: given fee is invalid or too small: " << args[1] << ", minimum fee: " << print_money_brief(TX_MINIMUM_FEE);
     return true;
@@ -2189,11 +2189,8 @@ bool simple_wallet::transfer_so(const std::vector<std::string> &args)
   std::vector<std::string> args_copy = args;
   args_copy.erase(args_copy.begin(), args_copy.begin() + 2); // remove first two args
 
-  m_wallet->set_tids_to_be_only_used_in_the_next_transfer(outs_idxs);
-  auto slh = epee::misc_utils::create_scope_leave_handler([&](){
-      m_wallet->set_tids_to_be_only_used_in_the_next_transfer(std::vector<uint64_t>()); // reset    
-    });
-  transfer_impl(args_copy, fee);
+  ctp.out_ids_to_spend = std::move(outs_idxs);
+  transfer_impl(args_copy, ctp);
 
   return true;
 }
