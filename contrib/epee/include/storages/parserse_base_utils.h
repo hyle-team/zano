@@ -70,15 +70,28 @@ namespace misc_utils
       return res;
     }
 
-    // JSON carries Unicode as \uXXXX and a raw byte as a literal \xHH marker
-    // double original backslashes before JSON escaping to distinguish them from markers
-    //
-    // Writer input (hex) | Writer output (JSON) | Reader after JSON unescaping | Reader output (hex)
-    // A6                 | "\\xA6"              | \xA6                         | A6
-    // 5C 78 41 36        | "\\\\xA6"            | \\xA6                        | 5C 78 41 36
-    //
-    // strategy_json::handle_value adds the quotes around the writer output
-    // match_string2 unescapes JSON, then decodes Zano byte markers
+    namespace detail
+    {
+      inline int hex_digit(char c)
+      {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      }
+
+      inline int decode_byte_escape(const char* current, const char* end)
+      {
+        if (end - current < 4 || current[0] != '\\' || current[1] != 'x')
+          return -1;
+
+        const int high = hex_digit(current[2]);
+        const int low = hex_digit(current[3]);
+        return high >= 0 && low >= 0 ? (high << 4) | low : -1;
+      }
+    }
+
+    // the byte layer uses one marker, \xHH,protect a literal marker by spelling its backslash as \x5C before applying json escaping
     inline std::string transform_to_json_escape_sequence(const std::string& str)
     {
       std::string result;
@@ -90,8 +103,8 @@ namespace misc_utils
         const unsigned char byte = *current;
         if (byte >= 0x20 && byte <= 0x7e)
         {
-          if (*current == '\\')
-            result += R"(\\\\)"; // preserve literal \xA6 across both decoding steps
+          if (*current == '\\') // if backslash, check if it a byte escape
+            result += detail::decode_byte_escape(current, end) >= 0 ? R"(\\x5C)" : R"(\\)";
           else if (*current == '"')
             result += "\\\"";
           else
@@ -142,13 +155,6 @@ namespace misc_utils
       */
       inline void match_string2(std::string::const_iterator& star_end_string, std::string::const_iterator buf_end, std::string& val)
       {
-        const auto hex_digit = [](char c) -> int
-        {
-          if (c >= '0' && c <= '9') return c - '0';
-          if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-          if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-          return -1;
-        };
         val.clear();
         bool escape_mode = false;
         val.reserve(buf_end - star_end_string);
@@ -182,7 +188,7 @@ namespace misc_utils
               val.push_back('/');break;
             case 'u':  // \uDDDD sequence
               {
-                const auto read_code_unit = [&it, buf_end, &hex_digit]()
+                const auto read_code_unit = [&it, buf_end]()
                 {
                   size_t chars_left = buf_end - it - 1;
                   if (chars_left < 4)
@@ -190,7 +196,7 @@ namespace misc_utils
                   unsigned long value = 0;
                   for (size_t i = 0; i < 4; ++i)
                   {
-                    const int digit = hex_digit(*++it);
+                    const int digit = detail::hex_digit(*++it);
                     if (digit < 0)
                       ASSERT_MES_AND_THROW("JSON invalid hex digit in \\u escape sequence");
                     value = (value << 4) + digit;
@@ -251,36 +257,28 @@ namespace misc_utils
         if (it == buf_end)
           ASSERT_MES_AND_THROW("Failed to match string in json entry: " << std::string(star_end_string, buf_end));
 
-        // decode markers in the json decoded string, only consume original input bytes
-        // reader input "A\\\\\\xA6" becomes 41 5C 5C 5C 78 41 36 in val
-        // read/write start at 1r/1w, move to 3r/2w after the backslash pair, then to 7r/3w after \xA6
-        // resize keeps the decoded bytes 41 5C A6
-
+        // decode markers in place after JSON unescaping
+        // \x5CxA6 -> literal \xA6: decode \x5C and continue reading at xA6
+        // \\xA6 -> bytes 5C A6: copy the first backslash, then decode the marker
         size_t read = val.find('\\');
         if (read == std::string::npos)
-          return; // no escapes to decode
-        size_t write = read; // keep prefix, write from first backslash
-        while (read < val.size()) // consume original string before shrinking it
+          return;
+
+        const char* const input = val.data();
+        const char* const end = input + val.size();
+        size_t write = read; // keep prefix before the first backslash
+        while (input + read != end)
         {
-          char c = val[read++];
-          if (c == '\\' && read < val.size()) // trailing backslash has no escape suffix
+          const int byte = detail::decode_byte_escape(input + read, end);
+          if (byte >= 0)
           {
-            if (val[read] == '\\')
-            {
-              ++read; // \\\xA6 -> keep one backslash, then read \xA6
-            }
-            else if (val[read] == 'x' && val.size() - read >= 3) // need x and two digits
-            {
-              const int high = hex_digit(val[read + 1]); // A -> 10
-              const int low = hex_digit(val[read + 2]); // 6 -> 6
-              if (high >= 0 && low >= 0)
-              {
-                c = static_cast<char>((high << 4) | low); // \xA6 -> byte A6
-                read += 3; // consume x, A and 6
-              }
-            }
+            val[write++] = static_cast<char>(byte);
+            read += 4; // consume entire \xHH marker
           }
-          val[write++] = c;
+          else
+          {
+            val[write++] = input[read++];
+          }
         }
         val.resize(write); // A6 78 41 36 -> A6 when write == 1
       }

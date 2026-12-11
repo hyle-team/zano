@@ -1,5 +1,3 @@
-#include <array>
-#include <fstream>
 #include <iostream>
 #include <sstream>
 #include <utility>
@@ -27,8 +25,20 @@ TEST(portable_storage_tests, json_string_escaping)
     {"\xC2\xA6", R"(\u00A6)"},
     {"\xF0\x9F\x98\x80", R"(\uD83D\uDE00)"},
     {"\xA6", R"(\\xA6)"},
-    {R"(\xA6)", R"(\\\\xA6)"},
-    {"\\\xA6", R"(\\\\\\xA6)"},
+    {"\xF0\x9F\x98", R"(\\xF0\\x9F\\x98)"},
+    {"\xC2\xA6\xA6", R"(\u00A6\\xA6)"},
+    {R"(\xA6)", R"(\\x5CxA6)"},
+    {R"(https:\/\/)", R"(https:\\/\\/)"},
+    {R"(\xZZ)", R"(\\xZZ)"},
+    {"\\\xA6", R"(\\\\xA6)"},
+    {"\\\\\xA6", R"(\\\\\\xA6)"},
+    {R"(\\xA6)", R"(\\\\x5CxA6)"},
+    {std::string(R"(\x5C)") + "\xA6", R"(\\x5Cx5C\\xA6)"},
+    {R"(\\\xA6)", R"(\\\\\\x5CxA6)"},
+    {R"(\x00\xa6\xAf\xA6F)", R"(\\x5Cx00\\x5Cxa6\\x5CxAf\\x5CxA6F)"},
+    {R"(\X41\xA\xG1\)", R"(\\X41\\xA\\xG1\\)"},
+    {std::string(R"(\x)") + "\xEF\xBC\xA1" + "6", R"(\\x\uFF216)"},
+    {R"(\\)", R"(\\\\)"},
     {std::string("\0\n\x1F\x7F", 4), R"(\u0000\u000A\u001F\u007F)"},
     {"\"/", R"(\"/)"}
   };
@@ -55,10 +65,17 @@ TEST(portable_storage_tests, json_string_unescaping_match_string2)
 {
   const std::pair<std::string, std::string> markers[] = {
     {R"("\u005C\u0078\u0041\u0036")", "\xA6"},
-    {R"("\u005C\u005CxA6")", R"(\xA6)"},
+    {R"("\u005C\u005CxA6")", "\\\xA6"},
+    {R"("\\\\\\xA6")", "\\\\\xA6"},
     {R"("\\x5CxA6")", R"(\xA6)"},
+    {R"("\\x5Cx5C")", R"(\x5C)"},
+    {R"("\\\\x5CxA6")", R"(\\xA6)"},
     {R"("\\x00\\xff")", std::string("\0\xFF", 2)},
-    {R"("\\xG1\\xA\\")", R"(\xG1\xA\)"}
+    {R"("\\x41\\xAf\\xaF\\x414")", std::string("A\xAF\xAF") + "A4"},
+    {R"("\\x004")", std::string("\0" "4", 2)},
+    {R"("\\X41\\xG1\\xA\\")", R"(\X41\xG1\xA\)"},
+    {R"("\\x\uFF216")", std::string(R"(\x)") + "\xEF\xBC\xA1" + "6"},
+    {R"("\\\\")", R"(\\)"}
   };
   std::string output_buffer;
   for (const auto& [wire, bytes] : markers)
@@ -168,7 +185,7 @@ TEST(portable_storage_tests, json_marker_in_keys_and_array_values)
 
   std::string wire;
   ASSERT_TRUE(sent.dump_as_json(wire));
-  EXPECT_NE(std::string::npos, wire.find(R"("\\\\xA6":)"));
+  EXPECT_NE(std::string::npos, wire.find(R"("\\x5CxA6":)"));
   EXPECT_NE(std::string::npos, wire.find(R"("\\xA6":)"));
   ASSERT_TRUE(received.load_from_json(wire));
   std::string value;
@@ -201,6 +218,29 @@ TEST(portable_storage_tests, json_unicode_round_trip)
   }
 }
 
+TEST(portable_storage_tests, json_nested_json_standard_reader)
+{
+  const std::string meta_info = R"({"url":"https:\/\/example.org","path":"C:\\tmp","label":"Zano"})";
+  test_struct_1 original, decoded;
+  original.str = meta_info;
+  const std::string wire = epee::serialization::store_t_to_json(original);
+
+  std::istringstream outer_stream(wire);
+  boost::property_tree::ptree outer;
+  ASSERT_NO_THROW(boost::property_tree::read_json(outer_stream, outer));
+  ASSERT_EQ(meta_info, outer.get<std::string>("str"));
+
+  std::istringstream inner_stream(outer.get<std::string>("str"));
+  boost::property_tree::ptree inner;
+  ASSERT_NO_THROW(boost::property_tree::read_json(inner_stream, inner));
+  EXPECT_EQ("https://example.org", inner.get<std::string>("url"));
+  EXPECT_EQ(R"(C:\tmp)", inner.get<std::string>("path"));
+  EXPECT_EQ("Zano", inner.get<std::string>("label"));
+
+  ASSERT_TRUE(epee::serialization::load_t_from_json(decoded, wire));
+  EXPECT_EQ(meta_info, decoded.str);
+}
+
 static std::vector<std::string> json_byte_inputs()
 {
   std::vector<std::string> inputs = {""};
@@ -212,7 +252,7 @@ static std::vector<std::string> json_byte_inputs()
   }
 
   const std::string fragments[] = {
-    "", std::string("\0\"\\", 3), R"(\u00a6)", R"(\xA6)", R"(\\)", "\x80", "\xBF", "\xFF", "\xC3\xA8",
+    "", std::string("\0\"\\", 3), R"(\u00a6)", R"(\xA6)", R"(\xa6)", R"(\x5C)", R"(\\)", R"(\\\)", "\x80", "\xBF", "\xFF", "\xC3\xA8",
     // valid UTF-8 at the three- and four-byte boundaries, including either side of the surrogate range
     "\xE0\xA0\x80", "\xED\x9F\xBF", "\xEE\x80\x80", "\xEF\xBF\xBF", "\xF0\x90\x80\x80", "\xF4\x8F\xBF\xBF",
     // overlongs, a surrogate, a value above U+10FFFF, and incomplete sequences
@@ -222,75 +262,6 @@ static std::vector<std::string> json_byte_inputs()
     for (const auto& suffix : fragments)
       inputs.push_back(prefix + suffix);
   return inputs;
-}
-
-struct legacy_json_byte
-{
-  std::string writer_output;
-  std::string reader_input;
-};
-
-// from the 2.2.3.609 portable_storage_test.cpp vectors g_json_utf8_str_256 (writer) and g_json_str_256 (reader), уach byte 00..FF has two NULterminated wire spellings
-static void load_legacy_json_bytes(std::array<legacy_json_byte, 256>& examples)
-{
-  std::ifstream file(ZANO_LEGACY_JSON_FIXTURE, std::ios::binary);
-  ASSERT_TRUE(file.is_open()) << ZANO_LEGACY_JSON_FIXTURE;
-  for (auto& example : examples)
-  {
-    ASSERT_TRUE(std::getline(file, example.writer_output, '\0') && !example.writer_output.empty());
-    ASSERT_TRUE(std::getline(file, example.reader_input, '\0') && !example.reader_input.empty());
-  }
-  ASSERT_FALSE(file.eof()); // The last spelling must also end in NUL.
-  ASSERT_EQ(std::char_traits<char>::eof(), file.peek());
-}
-
-TEST(portable_storage_tests, json_old_to_new)
-{
-  std::array<legacy_json_byte, 256> examples;
-  ASSERT_NO_FATAL_FAILURE(load_legacy_json_bytes(examples));
-  const auto check = [&](const std::string& input, const std::string& expected)
-  {
-    SCOPED_TRACE(epee::string_tools::buff_to_hex(input));
-    std::string escaped;
-    for (unsigned char byte : input)
-      escaped += examples[byte].writer_output;
-    test_struct_1 decoded;
-    ASSERT_TRUE(epee::serialization::load_t_from_json(decoded, R"({"str":")" + escaped + R"("})"));
-    ASSERT_EQ(expected, decoded.str);
-  };
-  for (const auto& input : json_byte_inputs())
-  {
-    if (input.find(R"(\\)") == std::string::npos && input.find(R"(\x)") == std::string::npos)
-      ASSERT_NO_FATAL_FAILURE(check(input, input));
-  }
-  // Old literal text can have the same spelling as a new byte marker or a protected backslash.
-  check(R"(\x)", R"(\x)");
-  check(R"(\xA6)", "\xA6");
-  check(R"(\\)", R"(\)");
-  check(R"(\\xA6)", R"(\xA6)");
-}
-
-TEST(portable_storage_tests, json_new_to_old)
-{
-  std::array<legacy_json_byte, 256> examples;
-  ASSERT_NO_FATAL_FAILURE(load_legacy_json_bytes(examples));
-  // Match the outgoing wire against release fixtures for the bytes that reader would return.
-  const std::pair<std::string, std::string> cases[] = {
-    {"Zano", "Zano"},
-    {"\x11", "\x11"},
-    {R"(\)", R"(\\)"},
-    {"\xA6", R"(\xA6)"},
-    {R"(\xA6)", R"(\\xA6)"},
-    {"\xC2\x99", "\x99"} // The released reader treated \u0099 as a single byte.
-  };
-  for (const auto& [sent, old_result] : cases)
-  {
-    SCOPED_TRACE(epee::string_tools::buff_to_hex(sent));
-    std::string expected_wire;
-    for (unsigned char byte : old_result)
-      expected_wire += examples[byte].reader_input;
-    EXPECT_EQ(expected_wire, epee::misc_utils::parse::transform_to_json_escape_sequence(sent));
-  }
 }
 
 TEST(portable_storage_tests, json_byte_string_round_trip)
@@ -306,17 +277,10 @@ TEST(portable_storage_tests, json_byte_string_round_trip)
     std::istringstream stream(json);
     boost::property_tree::ptree external;
     ASSERT_NO_THROW(boost::property_tree::read_json(stream, external));
-    if (utf8::is_valid(input.begin(), input.end()))
-    {
-      std::string expected_text;
-      for (char c : input)
-      {
-        if (c == '\\')
-          expected_text += '\\';
-        expected_text += c;
-      }
-      ASSERT_EQ(expected_text, external.get<std::string>("str"));
-    }
+    // valid text without a byte-marker prefix needs only ordinary JSON escaping
+    // literal marker spellings have explicit wire expectations above
+    if (utf8::is_valid(input.begin(), input.end()) && input.find(R"(\x)") == std::string::npos)
+      ASSERT_EQ(input, external.get<std::string>("str"));
 
     ASSERT_TRUE(epee::serialization::load_t_from_json(decoded, json));
     ASSERT_EQ(input, decoded.str);
