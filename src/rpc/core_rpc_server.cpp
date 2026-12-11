@@ -26,7 +26,6 @@ using namespace epee;
 
 #define RPC_LIMIT_COMMAND_RPC_GET_BLOCKS_DIRECT_BLOCK_IDS                                       4000
 #define RPC_LIMIT_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS                                    CURRENCY_TX_MAX_ALLOWED_INPUTS * (CURRENCY_HF4_MANDATORY_DECOY_SET_SIZE + 1) * 2 // 2 - over
-#define RPC_LIMIT_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3                                   300
 #define RPC_LIMIT_COMMAND_RPC_GET_TX_GLOBAL_OUTPUTS_INDEXES_TXIDS                               100
 #define RPC_LIMIT_COMMAND_RPC_CHECK_KEYIMAGES_IMAGES                                            1000
 #define RPC_LIMIT_COMMAND_RPC_GET_TRANSACTIONS_TXS_HASHES                                       5000
@@ -38,6 +37,7 @@ using namespace epee;
 #define RPC_LIMIT_COMMAND_RPC_GET_ALT_BLOCKS_DETAILS_COUNT                                      100
 #define RPC_LIMIT_COMMAND_RPC_FORCE_RELAY_RAW_TXS                                               100
 #define RPC_LIMIT_COMMAND_RPC_GET_ALIASES_COUNT                                                 200
+#define RPC_LIMIT_COMMAND_RPC_GATEWAY_GET_ADDRESSES                                             100
 #define RPC_LIMIT_COMMAND_RPC_GATEWAY_GET_ADDRESS_HISTORY                                       200
 
 
@@ -528,25 +528,6 @@ namespace currency
   }
 
   //------------------------------------------------------------------------------------------------------------------------------
-  bool core_rpc_server::on_get_random_outs3(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::response& res, connection_context& cntx)
-  {
-    CHECK_CORE_READY();
-    CHECK_RPC_LIMITS(req.amounts.size(), RPC_LIMIT_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS);
-    for (const auto& item : req.amounts)
-    {
-      CHECK_RPC_LIMITS(item.global_offsets.size(), RPC_LIMIT_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS);      
-    }
-
-    res.status = API_RETURN_CODE_FAIL;
-    if (!m_core.get_blockchain_storage().get_random_outs_for_amounts3(req, res))
-    {
-      return true;
-    }
-
-    res.status = API_RETURN_CODE_OK;
-    return true;
-  }
-  //------------------------------------------------------------------------------------------------------------------------------
   bool core_rpc_server::on_get_random_outs4(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response& res, connection_context& cntx)
   {
     CHECK_CORE_READY();
@@ -741,6 +722,26 @@ namespace currency
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
+  bool core_rpc_server::on_gateway_get_addresses(const COMMAND_RPC_GATEWAY_GET_ADDRESSES::request& req, COMMAND_RPC_GATEWAY_GET_ADDRESSES::response& res, connection_context& cntx)
+  {
+    CHECK_CORE_READY();
+    CHECK_RPC_LIMITS(req.count, RPC_LIMIT_COMMAND_RPC_GATEWAY_GET_ADDRESSES);
+
+    std::vector<gateway_address_id_type> address_ids;
+    if(!m_core.get_blockchain_storage().get_gateway_addresses(req.offset, req.count, address_ids, res.top_block_height))
+    {
+      res.status = API_RETURN_CODE_INTERNAL_ERROR;
+      return true;
+    }
+    for(const auto& address_id : address_ids)
+    {
+      res.addresses.push_back(get_account_address_as_str(address_id));
+    }
+    
+    res.status = API_RETURN_CODE_OK;
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
   bool core_rpc_server::on_gateway_get_address_info(const COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::request& req, COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::response& res, connection_context& cntx)
   {
     currency::gateway_address_id_type addr_id = {};
@@ -794,6 +795,20 @@ namespace currency
     
     res.status = API_RETURN_CODE_OK;
     return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  uint64_t core_rpc_server::get_next_nonce_for_tx(const currency::gateway_address_id_type& origin_addr, uint64_t nonce)
+  {
+    if(!nonce)
+    {
+      // let's figure out next available nonce
+      nonce = m_core.get_tx_pool().get_next_available_nonce_for_gw(origin_addr);
+      if(!nonce)
+      {
+        nonce = m_core.get_blockchain_storage().get_gw_next_nonce(origin_addr);
+      }
+    }
+    return nonce;
   }
   //------------------------------------------------------------------------------------------------------------------------------
   bool core_rpc_server::on_gateway_create_transfer(const COMMAND_RPC_GATEWAY_CREATE_TRANSFER::request& req, COMMAND_RPC_GATEWAY_CREATE_TRANSFER::response& res, connection_context& cntx)
@@ -876,6 +891,7 @@ namespace currency
       return true;
     }
 
+    uint64_t nonce_local = get_next_nonce_for_tx(req.origin_gateway_id, req.nonce);
 
     for (const auto& [asset_id, amount] : total_coins_needed)
     {
@@ -883,6 +899,7 @@ namespace currency
       source.asset_id = asset_id;
       source.amount = amount;
       source.gateway_origin = req.origin_gateway_id;
+      source.nonce = nonce_local;
       ftp.sources.push_back(source);
     }
 
@@ -1115,6 +1132,14 @@ namespace currency
       return true;
     }
 
+    // re-sealing tx with the provided gateway signature
+    if(!generate_transacion_proofs_witness(tx, req.tx_secret_key))
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Failed to generate transaction proofs witness";
+      return true;
+    }
+
     blobdata signed_tx_blob = t_serializable_object_to_blob(tx);
     if (!gateway_rpc_validation::prevalidate_signed_transaction(tx, signed_tx_blob, tx_id, m_core.get_blockchain_storage(), validation_error))
     {
@@ -1197,6 +1222,13 @@ namespace currency
     else if (req.new_descriptor_info.opt_owner_ecdsa_pub_key)
       gao_upd.descriptor.owner_key = req.new_descriptor_info.opt_owner_ecdsa_pub_key.value();
 
+    if (!boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, gao_upd.descriptor.owner_key))
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Invalid gateway owner public key";
+      return true;
+    }
+
     if (!validate_gateway_descriptor_base_limits(gao_upd.descriptor))
     {
       res.status = API_RETURN_CODE_BAD_ARG;
@@ -1215,6 +1247,7 @@ namespace currency
     source.asset_id = currency::native_coin_asset_id;
     source.amount = fee;
     source.gateway_origin = req.address_id;
+    source.nonce = get_next_nonce_for_tx(req.address_id, req.nonce);
     ftp.sources.push_back(source);
 
     ftp.crypt_address.view_public_key = req.address_id;
@@ -1453,6 +1486,13 @@ namespace currency
     gateway_address_ownership_proof gaoop{};
     gaoop.sign = ownership_sig;
     tx.proofs.push_back(gaoop);
+
+    if(!generate_transacion_proofs_witness(tx, req.tx_secret_key))
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Failed to generate transaction proofs witness";
+      return true;
+    }
 
     blobdata signed_tx_blob = t_serializable_object_to_blob(tx);
 
@@ -1726,13 +1766,21 @@ namespace currency
   {
     CHECK_CORE_READY();
     CHECK_RPC_LIMITS(req.count, RPC_LIMIT_COMMAND_RPC_GET_ASSETS_LIST);
-
-    if (!m_core.get_blockchain_storage().get_assets(req.offset, req.count, res.assets))
+    if (req.count == 0 || (req.after_asset_id && req.offset != 0))
     {
-      res.status = API_RETURN_CODE_NOT_FOUND;
+      res.status = API_RETURN_CODE_BAD_ARG;
       return true;
     }
-    res.status = API_RETURN_CODE_OK;
+
+    const crypto::public_key* after = req.after_asset_id ? &(*req.after_asset_id) : nullptr;
+
+    if (!m_core.get_blockchain_storage().get_assets(req.offset, req.count, after, res.assets))
+    {
+      res.assets.clear();
+      res.status = API_RETURN_CODE_INTERNAL_ERROR;
+      return true;
+    }
+    res.status = res.assets.empty() ? API_RETURN_CODE_NOT_FOUND : API_RETURN_CODE_OK;
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
@@ -2686,7 +2734,11 @@ namespace currency
 
     // get pool transactions
     std::list<transaction> pool_txs;
-    LOCAL_CHECK_INT_ERR(m_core.get_tx_pool().get_transactions(pool_txs), "cannot get txs from pool");
+    const auto& pool = m_core.get_tx_pool();
+    if (pool.get_transactions_count() <= COMMAND_RPC_FIND_OUTS_IN_RECENT_BLOCKS::pool_scan_tx_limit)
+    {
+      LOCAL_CHECK_INT_ERR(pool.get_transactions(pool_txs), "cannot get txs from pool");
+    }
 
     // processor lambda
     auto process_tx = [&](const transaction& tx, const crypto::hash& tx_id, const int64_t height) {

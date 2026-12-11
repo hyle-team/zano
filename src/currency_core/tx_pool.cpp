@@ -26,13 +26,14 @@
 DISABLE_VS_WARNINGS(4244 4345 4503) //'boost::foreach_detail_::or_' : decorated name length exceeded, name was truncated
 
 #define TRANSACTION_POOL_CONTAINER_TRANSACTIONS           "transactions"
+#define TRANSACTION_POOL_CONTAINER_RAW_NATIVE_TXS_CACHE   "raw_native_txs_cache"
 #define TRANSACTION_POOL_CONTAINER_BLACK_TX_LIST          "black_tx_list"
 #define TRANSACTION_POOL_CONTAINER_ALIAS_NAMES            "alias_names"
 #define TRANSACTION_POOL_CONTAINER_ALIAS_ADDRESSES        "alias_addresses"
 #define TRANSACTION_POOL_CONTAINER_KEY_IMAGES             "key_images"
 #define TRANSACTION_POOL_CONTAINER_SOLO_OPTIONS           "solo"
 #define TRANSACTION_POOL_OPTIONS_ID_STORAGE_MAJOR_COMPATIBILITY_VERSION 92 // DON'T CHANGE THIS, if you need to resync db! Change TRANSACTION_POOL_MAJOR_COMPATIBILITY_VERSION instead!
-#define TRANSACTION_POOL_MAJOR_COMPATIBILITY_VERSION      BLOCKCHAIN_STORAGE_MAJOR_COMPATIBILITY_VERSION + 1
+#define TRANSACTION_POOL_MAJOR_COMPATIBILITY_VERSION      BLOCKCHAIN_STORAGE_MAJOR_COMPATIBILITY_VERSION + 2
 
 
 #define CONFLICT_KEY_IMAGE_SPENT_DEPTH_TO_REMOVE_TX_FROM_POOL 50 // if there's a conflict in key images between tx in the pool and in the blockchain this much depth in required to remove correspongin tx from pool
@@ -47,12 +48,110 @@ using namespace epee;
 
 namespace currency
 {
+
+
+  // `validate_and_process_nonce` is intentionally templated and called in two modes:
+  // 1) pre-validation (`do_actual_insert_nonce == false`) and
+  // 2) state mutation (`do_actual_insert_nonce == true`).
+  //
+  // Both modes share identical validation logic to prevent divergence. In pre-validation
+  // mode, `self_t` is treated as const (read-only); in insert mode, `self_t` is non-const
+  // (cache updates/removals allowed). This enforces compile-time safety against accidental
+  // state changes in the read-only path.
+  template<bool do_actual_insert_nonce, class self_t>
+bool tx_memory_pool::validate_and_process_nonce(self_t& self, const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc)
+  {
+    
+    for(const auto& in : tx.vin)
+    {
+      if(in.type() == typeid(txin_gateway))
+      {
+        const txin_gateway& gw_in = boost::get<txin_gateway>(in);
+
+        // check if nonce exist in blockchain, if so reject immidiately
+        if (!from_core)
+        {
+          uint64_t bcs_next_nonce = self.m_blockchain.get_gw_next_nonce(gw_in.gateway_addr);
+          if(gw_in.nonce < bcs_next_nonce)
+          {
+            LOG_ERROR("tx pool: nonce " << gw_in.nonce << " for gateway address " << gw_in.gateway_addr << " is less than next expected nonce in blockchain: " << bcs_next_nonce << ", from tx " << tx_id);
+            return false;
+          }
+          uint64_t max_gap = self.m_blockchain.get_core_runtime_config().gw_nonce_max_gap;
+          if(gw_in.nonce - bcs_next_nonce >= max_gap)
+          {
+            // outside the window, reject
+            LOG_ERROR("tx pool: nonce " << gw_in.nonce << " for gateway address " << gw_in.gateway_addr << " is outside the allowed window of next expected nonce in blockchain: " << bcs_next_nonce << ", max gap: " << max_gap << ", from tx " << tx_id);
+            return false;
+          }
+        }
+        CRITICAL_REGION_LOCAL(self.m_cache_lock);
+        auto addr_it = self.m_gw_nonce_cache.find(gw_in.gateway_addr);
+        if(addr_it == self.m_gw_nonce_cache.end())
+        {
+          if constexpr (!do_actual_insert_nonce)
+            continue;
+          else
+          {
+            addr_it = self.m_gw_nonce_cache.emplace(gw_in.gateway_addr, std::map<uint64_t, crypto::hash>()).first;
+          }
+          
+        }
+
+        auto& nonces_for_the_addr = addr_it->second;
+
+        // try to find the nonce in the cache, if it is already there, then we should consider replace by fee
+        auto it = nonces_for_the_addr.find(gw_in.nonce);
+        if(it != nonces_for_the_addr.end())
+        {
+          // check it it's the same tx(probably exist from prev rounds)
+          if(it->second == tx_id)
+            continue;
+
+          // nonce already exist in the cache, let's see if we should replace it by fee
+          auto existing_tx_ptr = self.m_db_transactions.get(it->second);
+          CHECK_AND_ASSERT_MES(existing_tx_ptr, false, "tx pool: internal error: tx " << it->second << " for gateway address " << gw_in.gateway_addr << " and nonce " << gw_in.nonce << " is not found in the pool");
+          uint64_t old_tx_fee = get_tx_fee(existing_tx_ptr->tx);
+          uint64_t new_tx_fee = get_tx_fee(tx);
+          if(from_core || (new_tx_fee >= old_tx_fee + self.m_blockchain.get_core_runtime_config().gw_nonce_fee_window) )
+          {
+            if constexpr (do_actual_insert_nonce)
+            {
+              // copy to local variable to avoid iterator invalidation after removal
+              crypto::hash removed_tx_id = it->second;
+
+              bool r = self.remove_tx(removed_tx_id);  // TODO: evaluate if it's safe to call it from here, or we should put txs to remove in a list and remove later
+              CHECK_AND_ASSERT_MES(r, false, "tx pool: internal error: failed to remove tx " << removed_tx_id << " for gateway address " << gw_in.gateway_addr << " and nonce " << gw_in.nonce << " from the pool");
+            }
+          }
+          else
+          {
+            // fee not enough to replace existing tx, reject it
+            LOG_ERROR("tx pool: nonce " << gw_in.nonce << " for gateway address " << gw_in.gateway_addr << " already exist in the pool from tx " << it->second << ", new tx fee: " << new_tx_fee << ", old tx fee: " << old_tx_fee << ", fee window: " << self.m_blockchain.get_core_runtime_config().gw_nonce_fee_window);
+            return false;
+          }
+        }
+        
+
+
+        if constexpr (do_actual_insert_nonce)
+        {
+          self.m_gw_nonce_cache[gw_in.gateway_addr][gw_in.nonce] = tx_id;
+          LOG_PRINT_L2("tx pool: nonce added: " << gw_in.gateway_addr << "|" << gw_in.nonce << ", from tx " << tx_id);
+        }
+      }
+    }
+
+    return true;
+  }
+
   //---------------------------------------------------------------------------------
   tx_memory_pool::tx_memory_pool(blockchain_storage& bchs, i_currency_protocol* pprotocol) :
     m_blockchain(bchs),
     m_pprotocol(pprotocol),
     m_db(nullptr, m_dummy_rw_lock),
     m_db_transactions(m_db),
+    m_db_raw_native_txs_cache(m_db),
     m_db_black_tx_list(m_db),
     m_db_solo_options(m_db), 
 //    m_db_key_images_set(m_db),
@@ -104,6 +203,16 @@ namespace currency
     return true;
   }
   //---------------------------------------------------------------------------------
+  bool tx_memory_pool::check_nonce_and_fee_for_gw_address(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc) const
+  {
+    return validate_and_process_nonce<false>(*this, tx_id, tx, kept_by_block, from_core, tvc);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::insert_nonce_for_gw_address(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc)
+  {
+    return validate_and_process_nonce<true>(*this, tx_id, tx, kept_by_block, from_core, tvc);
+  }
+  //---------------------------------------------------------------------------------
   bool tx_memory_pool::add_tx(const transaction &tx, const crypto::hash &id, uint64_t blob_size, tx_verification_context& tvc, bool kept_by_block, bool from_core)
   {
     // ------------------ UNSECURE CODE FOR TESTS ---------------------
@@ -111,7 +220,7 @@ namespace currency
     {
       uint64_t tx_fee = 0;
       CHECK_AND_ASSERT_MES(get_tx_fee(tx, tx_fee), false, "get_tx_fee failed");
-      do_insert_transaction(tx, id, blob_size, kept_by_block, tx_fee, null_hash, 0);
+      do_insert_transaction(tx, id, blob_size, kept_by_block, tx_fee, null_hash, 0, from_core, tvc);
       tvc.m_added_to_pool = true;
       tvc.m_should_be_relayed = true;
       tvc.m_verification_failed = false;
@@ -145,9 +254,34 @@ namespace currency
       tvc.m_error_code = API_RETURN_CODE_TX_POOL_FULL;
       return false;
     }
+    
+    r = get_transaction_raw_hash(tx, tvc.tx_raw_hash);
+    CHECK_AND_ASSERT_MES(r, false, "Failed to get raw hash for tx " << id);
 
+    // tx_pool.cpp, add_tx(), right after the raw hash is computed (:259)
+    if(is_tx_raw_id_blacklisted(tvc.tx_raw_hash))
+    {
+      // the black list is local to this node
+      tvc.m_added_to_pool = false;
+      tvc.m_should_be_relayed = false;
+      tvc.m_verification_failed = true;
+      return kept_by_block; 
+    }
 
-    r = m_blockchain.validate_tx_for_hardfork_specific_terms(tx, id);
+    if(kept_by_block)
+    {
+      if(!is_raw_tx_id_cached_as_natrive_to_pool(tvc.tx_raw_hash))
+      {
+        // transactions that is kept by block and that is never been accepted in the pool with full checks (kept_by_block == false) should not be added to pool
+        tvc.m_added_to_pool = false;
+        tvc.m_should_be_relayed = false;
+        tvc.m_verification_failed = false;
+        return true;
+      }
+    }
+
+    blockchain_storage::transaction_verification_context btvc = { };
+    r = m_blockchain.validate_tx_for_hardfork_specific_terms(tx, id, btvc);
     CHECK_AND_ASSERT_MES(r, false, "Transaction " << id <<" doesn't fit current hardfork");
 
     TIME_MEASURE_START_PD(tx_processing_time);
@@ -182,9 +316,12 @@ namespace currency
     TIME_MEASURE_FINISH_PD(validate_amount_time);
 
     TIME_MEASURE_START_PD(validate_alias_time);
-    r = from_core || validate_alias_info(tx, kept_by_block);
+    r = from_core || validate_alias_info(id, tx, kept_by_block);
     CHECK_AND_ASSERT_MES(r, false, "validate_alias_info failed");
     TIME_MEASURE_FINISH_PD(validate_alias_time);
+
+    r = check_nonce_and_fee_for_gw_address(id, tx, kept_by_block, from_core, tvc); 
+    CHECK_AND_ASSERT_MES(r, false, "check_nonce_and_fee_for_gw_address failed");
 
     TIME_MEASURE_START_PD(check_keyimages_ws_ms_time);
     //check key images for transaction if it is not kept by block
@@ -197,6 +334,19 @@ namespace currency
         tvc.m_verification_failed = true;
         tvc.m_should_be_relayed = false;
         tvc.m_added_to_pool = false;
+        return false;
+      }
+
+      // soft rule: don't keep and don't relay a tx that is too big to be selected by fill_block_template() even for an empty block
+      // (see verify_candidate_entries()); this is not a consensus rule, such a tx is still valid as a part of a block
+      const uint64_t max_blob_size = get_tx_pool_max_tx_blob_size(m_blockchain.is_hardfork_active(ZANO_HARDFORK_06), have_type_in_variant_container<txin_gateway>(tx.vin));
+      if (blob_size > max_blob_size)
+      {
+        LOG_PRINT_L0("Transaction " << id << " is too big for a block template: " << blob_size << " bytes, the limit is " << max_blob_size << " bytes, rejected by tx pool");
+        tvc.m_added_to_pool = false;
+        tvc.m_should_be_relayed = false;
+        tvc.m_verification_failed = false;
+        tvc.m_error_code = API_RETURN_CODE_TX_IS_TOO_BIG;
         return false;
       }
 
@@ -224,12 +374,6 @@ namespace currency
         }
       }
 
-      // check tx multisig inputs/output against tx in the pool and in the blockchain
-      if (!check_tx_multisig_ins_and_outs(tx, true))
-      {
-        tvc.m_verification_failed = true;
-        return false;
-      }
       if(!check_hf_booster_entries(tx))
       {
         tvc.m_verification_failed = true;
@@ -263,6 +407,9 @@ namespace currency
         CHECK_AND_ASSERT_MES_CUSTOM(r, false, { tvc.m_verification_failed = true; }, "post-HF4 tx " << id << ": balance proof is invalid");
         TIME_MEASURE_FINISH_PD(check_post_hf4_balance);
 
+        r = verify_transacion_proofs_witness(tx);
+        CHECK_AND_ASSERT_MES_CUSTOM(r, false, { tvc.m_verification_failed = true; }, "post-HF8 tx " << id << ": witness proof is invalid");
+
         r = process_type_in_variant_container_and_make_sure_its_unique<asset_descriptor_operation>(tx.extra, [&](const asset_descriptor_operation& ado) {
           asset_op_verification_context avc = { tx, id, ado, next_block_height };
           return m_blockchain.validate_asset_operation(avc, m_blockchain.get_current_blockchain_size());
@@ -288,7 +435,20 @@ namespace currency
       }
     }
 
-    do_insert_transaction(tx, id, blob_size, kept_by_block, tx_fee, ch_inp_res ? ctic.max_used_block_id : null_hash, ch_inp_res ? ctic.max_used_block_height : 0);
+    // check tx multisig inputs/output against tx in the pool and in the blockchain
+    if (!from_core && !kept_by_block && !check_tx_multisig_ins_and_outs(tx, true))
+    {
+      tvc.m_verification_failed = true;
+      return false;
+    }
+    
+    r = do_insert_transaction(tx, id, blob_size, kept_by_block, tx_fee, ch_inp_res ? ctic.max_used_block_id : null_hash, ch_inp_res ? ctic.max_used_block_height : 0, from_core, tvc);
+    if (!r)
+    {
+      LOG_PRINT_L0("Failed to insert transaction " << id << " to the pool");
+      tvc.m_verification_failed = true;
+      return false; 
+    }
     
     TIME_MEASURE_FINISH_PD(tx_processing_time);
     tvc.m_added_to_pool = true;
@@ -343,18 +503,27 @@ namespace currency
 //  });
 
 
-  bool tx_memory_pool::do_insert_transaction(const transaction &tx, const crypto::hash &id, uint64_t blob_size, bool kept_by_block, uint64_t fee, const crypto::hash& max_used_block_id, uint64_t max_used_block_height)
+  bool tx_memory_pool::do_insert_transaction(const transaction& tx, const crypto::hash& id, uint64_t blob_size, bool kept_by_block, uint64_t fee, const crypto::hash& max_used_block_id, uint64_t max_used_block_height, bool from_core, tx_verification_context& tvc)
   {
     TIME_MEASURE_START_PD(begin_tx_time);
     auto db_tx_ptr = m_db.begin_transaction_obj();
     TIME_MEASURE_FINISH_PD(begin_tx_time);
 
+    bool inserted_successfully = false;
     TIME_MEASURE_START_PD(update_db_time);
     misc_utils::auto_scope_leave_caller seh = misc_utils::create_scope_leave_handler([&]()
     {
-      TIME_MEASURE_START_PD(db_commit_time);
-      db_tx_ptr->commit_transaction();
-      TIME_MEASURE_FINISH_PD(db_commit_time);
+      if(!inserted_successfully)
+      {
+        db_tx_ptr->abort_transaction();
+        load_keyimages_and_nonce_cache();
+      }
+      else
+      {
+        TIME_MEASURE_START_PD(db_commit_time);
+        db_tx_ptr->commit_transaction();
+        TIME_MEASURE_FINISH_PD(db_commit_time);
+      }
 
     });
     //CHECK_AND_ASSERT_MES_CUSTOM(!m_db_transactions.get(id), false, (tvc.m_added_to_pool = false, tvc.m_verification_failed = true), "internal error: failed to add transaction " << id << "     to the pool as it already exists");
@@ -368,11 +537,32 @@ namespace currency
     td.last_failed_height = 0;
     td.last_failed_id = null_hash;
     td.receive_time = get_core_time();
+    if (tvc.tx_raw_hash == null_hash)
+    {
+      bool r = get_transaction_raw_hash(tx, tvc.tx_raw_hash);
+      CHECK_AND_ASSERT_MES(r, false, "Failed to get raw hash for tx " << id);
+    }
+    td.raw_tx_hash = tvc.tx_raw_hash; 
 
     m_db_transactions.set(id, td);
-    on_tx_add(id, tx, kept_by_block);
+    bool r = on_tx_add(id, tx, kept_by_block, from_core, tvc);
+    CHECK_AND_ASSERT_MES(r, false, "failed to add tx " << id << " to the pool");
+
+    if (!kept_by_block)
+    {
+      if (tvc.tx_raw_hash == null_hash)
+      {
+        bool r = get_transaction_raw_hash(tx, tvc.tx_raw_hash);
+        CHECK_AND_ASSERT_MES(r, false, "Failed to get raw hash for tx " << id);
+      }
+      if (!is_raw_tx_id_cached_as_natrive_to_pool(tvc.tx_raw_hash))
+      {
+        add_raw_tx_id_cached_as_natrive_to_pool(tvc.tx_raw_hash);
+      }
+    }
 
     TIME_MEASURE_FINISH_PD(update_db_time);
+    inserted_successfully = true;
     return true;
   }
   //---------------------------------------------------------------------------------
@@ -425,19 +615,20 @@ namespace currency
     return true;
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::validate_alias_info(const transaction& tx, bool is_in_block) const
+  bool tx_memory_pool::validate_alias_info(const crypto::hash& tx_id, const transaction& tx, bool is_in_block) const
   {
     LOCAL_READONLY_TRANSACTION();
     extra_alias_entry eai = AUTO_VAL_INIT(eai);
 
     bool r = false;
-    bool found = handle_2_alternative_types_in_variant_container<extra_alias_entry, extra_alias_entry_old>(tx.extra, [this, &r, &tx, is_in_block](const extra_alias_entry& eai) {
+    bool found = handle_2_alternative_types_in_variant_container<extra_alias_entry, extra_alias_entry_old>(tx.extra, [this, &r, &tx, is_in_block, &tx_id](const extra_alias_entry& eai) {
       //check in blockchain
       extra_alias_entry eai2 = AUTO_VAL_INIT(eai2);
       bool already_have_alias_registered = m_blockchain.get_alias_info(eai.m_alias, eai2);
       //size_t alias_size = eai.m_alias.size();
       
-      if (!is_in_block  && !eai.m_sign.size() && already_have_alias_registered)
+      bool has_alias_update = has_alias_update_operation(tx);
+      if (!is_in_block  && !has_alias_update && already_have_alias_registered)
       {
         LOG_PRINT_L0("Alias \"" << eai.m_alias  << "\" already registered in blockchain, transaction rejected");
         r = false;
@@ -446,8 +637,7 @@ namespace currency
 
 #ifndef TESTNET
       std::string prev_alias = m_blockchain.get_alias_by_address(eai.m_address);
-      if (!is_in_block && !eai.m_sign.size() &&
-        prev_alias.size())
+      if (!is_in_block && !has_alias_update && prev_alias.size())
       {
         LOG_PRINT_L0("Address \"" << get_account_address_as_str(eai.m_address)  
           << "\" already registered with \""<< prev_alias 
@@ -472,7 +662,7 @@ namespace currency
           return false; // stop handling
         }
         //validate alias reward
-        if (!m_blockchain.prevalidate_alias_info(tx, eai))
+        if (!m_blockchain.prevalidate_alias_info(tx, eai, tx_id))
         {
           LOG_PRINT_L0("Alias \"" << eai.m_alias << "\" reward validation failed, transaction rejected");
           r = false;
@@ -494,6 +684,14 @@ namespace currency
 
     get_transaction_hash(tx, h, blob_size);
     return add_tx(tx, h, blob_size, tvc, kept_by_block, from_core);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::remove_tx(const crypto::hash& id)
+  {
+    transaction tx;
+    size_t blob_size = 0;
+    uint64_t fee = 0;
+    return take_tx(id, tx, blob_size, fee);
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::take_tx(const crypto::hash &id, transaction &tx, size_t& blob_size, uint64_t& fee)
@@ -549,8 +747,34 @@ namespace currency
       //never remove transactions which related to alt blocks, 
       //or we can get network split as a worst case (impossible to switch to 
       //altchain if it won, and node stuck forever).
-      if (m_blockchain.is_tx_related_to_altblock(h))
+      //if (m_blockchain.is_tx_related_to_altblock(h))
+      //  return true;
+
+      // a blacklisted tx is never selected by fill_block_template(); if it spends from a gateway address it also holds
+      // the nonce and so blocks all the following nonces of that address -- remove it to free the nonce
+      if(is_tx_raw_id_blacklisted(tx_entry.raw_tx_hash) && have_type_in_variant_container<txin_gateway>(tx_entry.tx.vin))
+      {
+        LOG_PRINT_L0("tx " << h << " is about to be removed from tx pool, reason: blacklisted tx holds a gw nonce");
+        to_delete.push_back(tx_to_delete_entry(h, tx_entry.tx, tx_entry.kept_by_block));
         return true;
+      }
+
+      // a tx spending from a gateway address with a nonce that is already used in the blockchain can't be added to any block;
+      // if the block that used this nonce is popped, its own tx returns to the pool and takes the nonce back, so the stale one is not needed
+      for (const auto& in : tx_entry.tx.vin)
+      {
+        if (in.type() != typeid(txin_gateway))
+          continue;
+
+        const txin_gateway& gw_in = boost::get<txin_gateway>(in);
+        uint64_t bcs_next_nonce = m_blockchain.get_gw_next_nonce(gw_in.gateway_addr);
+        if (gw_in.nonce < bcs_next_nonce)
+        {
+          LOG_PRINT_L0("tx " << h << " is about to be removed from tx pool, reason: gw nonce " << gw_in.nonce << " is already used in the blockchain, next expected nonce: " << bcs_next_nonce);
+          to_delete.push_back(tx_to_delete_entry(h, tx_entry.tx, tx_entry.kept_by_block));
+          return true;
+        }
+      }
 
       // maximum age check - remove too old
       int64_t tx_age = get_core_time() - tx_entry.receive_time;
@@ -558,6 +782,7 @@ namespace currency
       {
         LOG_PRINT_L0("tx " << h << " is about to be removed from tx pool, reason: outdated, age: " << tx_age << " = " << misc_utils::get_time_interval_string(tx_age));
         to_delete.push_back(tx_to_delete_entry(h, tx_entry.tx, tx_entry.kept_by_block));
+        return true; // one reason is enough, a tx must be put to to_delete only once
       }
 
       // expiration time check - remove expired
@@ -565,6 +790,7 @@ namespace currency
       {
         LOG_PRINT_L0("tx " << h << " is about to be removed from tx pool, reason: expired, expiration time: " << get_tx_expiration_time(tx_entry.tx) << ", blockchain median: " << tx_expiration_ts_median);
         to_delete.push_back(tx_to_delete_entry(h, tx_entry.tx, tx_entry.kept_by_block));
+        return true; // one reason is enough, a tx must be put to to_delete only once
       }
 
       // if a tx has at least one key image already used in blockchain (deep enough) -- remove such tx, as it cannot be added to any block
@@ -600,6 +826,24 @@ namespace currency
       on_tx_remove(e.hash, e.tx, e.kept_by_block);
     }
 
+    // remove raw txs ids
+    std::list<crypto::hash> to_delete_raw;
+    time_t core_time = get_core_time();
+    
+
+    m_db_raw_native_txs_cache.enumerate_items([&](uint64_t i, const crypto::hash& h, const time_t& tx_entry_time) {
+        int64_t tx_age = core_time - tx_entry_time;
+        if((tx_age > CURRENCY_MEMPOOL_TX_LIVETIME))
+        {
+          to_delete_raw.push_back(h);
+        } 
+        return true;
+      });
+
+    for(auto& e : to_delete_raw)
+    {
+      m_db_raw_native_txs_cache.erase(e);
+    }
 
     return true;
   }
@@ -750,8 +994,6 @@ namespace currency
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::on_blockchain_inc(uint64_t new_block_height, const crypto::hash& top_block_id, const std::list<crypto::key_image>& bsk)
   {
-
-
     return true;
   }
   //---------------------------------------------------------------------------------
@@ -807,10 +1049,42 @@ namespace currency
     // 1) the only side effect of a tx being blacklisted is the one is just ignored by fill_block_template(), but it still can be added to blockchain/pool
     // 2) it's permanent
     auto db_tx_ptr = m_db.begin_transaction_obj();
-    m_db_black_tx_list.set(get_transaction_hash(tx), true);
+    crypto::hash raw_hash = AUTO_VAL_INIT(raw_hash);
+    bool r = get_transaction_raw_hash(tx, raw_hash);
+    CHECK_AND_ASSERT_MES(r, false, "Failed to get raw transaction hash");
+    m_db_black_tx_list.set(raw_hash, true);
+        
+    //remove it from m_gw_nonce_cache if it's there (could it be there?)
+    crypto::hash tx_id = get_transaction_hash(tx);
+    
+    auto txe_ptr = m_db_transactions.find(tx_id);
+    if(txe_ptr != m_db_transactions.end() && txe_ptr->raw_tx_hash == raw_hash)
+    {
+      const bool kept_by_block = txe_ptr->kept_by_block;
+      m_db_transactions.erase(tx_id);
+      on_tx_remove(tx_id, tx, kept_by_block);
+    }
+
     db_tx_ptr->commit_transaction();
-    LOG_PRINT_YELLOW("TX ADDED TO POOL'S BLACKLIST: " << get_transaction_hash(tx) << ", full black list: " << ENDL << get_blacklisted_txs_string(), LOG_LEVEL_0);
+
+    LOG_PRINT_YELLOW("TX ADDED TO POOL'S BLACKLIST: RAW_ID: " << raw_hash << ", tx_id: " << tx_id << ", full black list(raw_ids): " << ENDL << get_blacklisted_txs_string(), LOG_LEVEL_0);
     return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::is_tx_raw_id_blacklisted(const currency::transaction& tx) const
+  {
+    crypto::hash raw_hash = AUTO_VAL_INIT(raw_hash);
+    bool r = get_transaction_raw_hash(tx, raw_hash);
+    CHECK_AND_ASSERT_MES(r, true, "Failed to get raw transaction hash");  // return true as it blacklisted in case it failed with hash
+    return is_tx_raw_id_blacklisted(raw_hash);
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::is_tx_raw_id_blacklisted(const crypto::hash& raw_tx_id) const
+  {
+    // TODO: Further optimisation might be needed as this implementation for now always calculate raw hash
+    //       made this way to avoid trivial mistakes by using prefix hash somewhere
+
+    return m_db_black_tx_list.get(raw_tx_id) != nullptr;
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::have_tx(const crypto::hash &id) const
@@ -821,6 +1095,26 @@ namespace currency
     if (check_is_taken(id))
       return true;
     return false;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::is_raw_tx_id_cached_as_natrive_to_pool(const crypto::hash& raw_id) const
+  {
+    if(m_db_raw_native_txs_cache.get(raw_id))
+      return true;
+
+    return false;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::add_raw_tx_id_cached_as_natrive_to_pool(const crypto::hash& raw_id)
+  {
+    if(m_db_raw_native_txs_cache.get(raw_id))
+      return true;
+
+    auto db_tx_ptr = m_db.begin_transaction_obj();
+    m_db_raw_native_txs_cache.set(raw_id, get_core_time());
+    db_tx_ptr->commit_transaction();
+
+    return true;
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::have_tx_keyimges_as_spent(const transaction& tx, crypto::key_image* p_spent_ki /* = nullptr */) const
@@ -843,7 +1137,7 @@ namespace currency
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::insert_key_images(const crypto::hash &tx_id, const transaction& tx, bool kept_by_block)
   {
-    CRITICAL_REGION_LOCAL(m_key_images_lock);
+    CRITICAL_REGION_LOCAL(m_cache_lock);
     for(const auto& in : tx.vin)
     {
       crypto::key_image k_image = AUTO_VAL_INIT(k_image);
@@ -855,20 +1149,61 @@ namespace currency
         LOG_PRINT_L2("tx pool: key image added: " << k_image << ", from tx " << tx_id << ", counter: " << sz_before << " -> " << id_set.size());
       }
     }
-    return false;
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::remove_nonce(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block)
+  {
+    CRITICAL_REGION_LOCAL(m_cache_lock);
+
+    std::unordered_map<gateway_address_id_type, std::map<uint64_t, crypto::hash>> nonces_to_remove;
+
+    for(const auto& in : tx.vin)
+    {
+      if(in.type() == typeid(txin_gateway))
+      {
+        const txin_gateway& gw_in = boost::get<txin_gateway>(in);
+        nonces_to_remove[gw_in.gateway_addr][gw_in.nonce] = tx_id;
+      }
+    }
+
+    for(const auto& addr_nonces : nonces_to_remove)
+    {
+      auto it = m_gw_nonce_cache.find(addr_nonces.first);
+      CHECK_AND_ASSERT_MES(it != m_gw_nonce_cache.end(), false, "tx pool: internal error: gateway address " << addr_nonces.first << " not found in the nonce cache");
+      for(const auto& nonce_tx : addr_nonces.second)
+      {
+        auto it_nonce = it->second.find(nonce_tx.first);
+        CHECK_AND_ASSERT_MES(it_nonce != it->second.end(), false, "tx pool: internal error: nonce " << nonce_tx.first << " for gateway address " << addr_nonces.first << " not found in the nonce cache");
+        CHECK_AND_ASSERT_MES(it_nonce->second == tx_id, false, "tx pool: internal error: nonce " << nonce_tx.first << " for gateway address " << addr_nonces.first << " is associated with tx " << it_nonce->second << ", expected tx " << tx_id);
+        it->second.erase(it_nonce);
+        if(it->second.empty())
+        {
+          m_gw_nonce_cache.erase(it);
+        }
+      }
+    }
+    return true;
   }
   //--------------------------------------------------------------------------------- 
-  bool tx_memory_pool::on_tx_add(crypto::hash tx_id, const transaction& tx, bool kept_by_block)
+  bool tx_memory_pool::on_tx_add(crypto::hash tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc)
   {
-    insert_key_images(tx_id, tx, kept_by_block);
-    insert_alias_info(tx);
+    bool r = insert_key_images(tx_id, tx, kept_by_block);
+    CHECK_AND_ASSERT_MES(r, false, "failed to insert key images for tx " << tx_id);
+    r = insert_nonce_for_gw_address(tx_id, tx, kept_by_block, from_core, tvc);
+    CHECK_AND_ASSERT_MES(r, false, "failed to insert nonce for tx " << tx_id);
+    r = insert_alias_info(tx);
+    CHECK_AND_ASSERT_MES(r, false, "failed to insert alias info for tx " << tx_id);
     return true;
   }
   //--------------------------------------------------------------------------------- 
   bool tx_memory_pool::on_tx_remove(const crypto::hash &id, const transaction& tx, bool kept_by_block)
   {
     remove_key_images(id, tx, kept_by_block);
+    remove_nonce(id, tx, kept_by_block);
     remove_alias_info(tx);
+
     return true;
   }
   //--------------------------------------------------------------------------------- 
@@ -903,7 +1238,7 @@ namespace currency
   //--------------------------------------------------------------------------------- 
   bool tx_memory_pool::remove_key_images(const crypto::hash &tx_id, const transaction& tx, bool kept_by_block)
   {
-    CRITICAL_REGION_LOCAL(m_key_images_lock);
+    CRITICAL_REGION_LOCAL(m_cache_lock);
     for(const auto& in : tx.vin)
     {
       crypto::key_image k_image = AUTO_VAL_INIT(k_image);
@@ -926,8 +1261,11 @@ namespace currency
     return false;
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::get_key_images_from_tx_pool(key_image_cache& key_images) const
+  bool tx_memory_pool::get_key_images_and_nonces_from_tx_pool(key_image_cache& key_images, gw_nonce_cache& gw_nonces) const
   {    
+    key_images.clear();
+    gw_nonces.clear();
+
     m_db_transactions.enumerate_items([&](uint64_t i, const crypto::hash& h, const tx_details &tx_entry)
     {
       for (auto& in : tx_entry.tx.vin)
@@ -936,6 +1274,20 @@ namespace currency
         if (get_key_image_from_txin_v(in, k_image))
         {
           key_images[k_image].insert(h);
+        }
+
+        if (in.type() == typeid(txin_gateway))
+        {
+          const txin_gateway& gw_in = boost::get<txin_gateway>(in);
+          // self check for duplicates, should never happen for two differen txs, but just in case
+          auto it = gw_nonces[gw_in.gateway_addr].find(gw_in.nonce);
+          if (it != gw_nonces[gw_in.gateway_addr].end())
+          {
+            CHECK_AND_ASSERT_THROW_MES(it->second == h, "Internal error: duplicate with nonce found on the address "
+              << gw_in.gateway_addr << ":nonce:" << gw_in.nonce << " but with differen tx hashes: " << it->second << " vs " << h);
+          }
+
+          gw_nonces[gw_in.gateway_addr][gw_in.nonce] = h;
         }
       }
       return true;
@@ -946,7 +1298,7 @@ namespace currency
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::have_tx_keyimg_as_spent(const crypto::key_image& key_im)const
   {
-    CRITICAL_REGION_LOCAL(m_key_images_lock);
+    CRITICAL_REGION_LOCAL(m_cache_lock);
     auto it = m_key_images.find(key_im);
     if (it != m_key_images.end())
       return true;
@@ -963,14 +1315,21 @@ namespace currency
     CRITICAL_SECTION_UNLOCK(m_remove_stuck_txs_lock);
   }
   //---------------------------------------------------------------------------------
-  void tx_memory_pool::purge_transactions()
+  void tx_memory_pool::purge_caches()
   {
-    
+    CRITICAL_REGION_LOCAL(m_cache_lock);
+    m_key_images.clear();
+    m_gw_nonce_cache.clear();
+    // should m_db_black_tx_list be cleared here?
+  }
+  //---------------------------------------------------------------------------------
+  void tx_memory_pool::purge_transactions()
+  {    
     auto db_tx_ptr = m_db.begin_transaction_obj();
     m_db_transactions.clear();
+    m_db_raw_native_txs_cache.clear();
     db_tx_ptr->commit_transaction();
-    // should m_db_black_tx_list be cleared here?
-    CIRITCAL_OPERATION(m_key_images,clear());
+    purge_caches();
   }
   //---------------------------------------------------------------------------------
   void tx_memory_pool::clear()
@@ -978,15 +1337,14 @@ namespace currency
     auto db_tx_ptr = m_db.begin_transaction_obj();
     m_db_transactions.clear();
     m_db_black_tx_list.clear();
+    m_db_raw_native_txs_cache.clear();
     db_tx_ptr->commit_transaction();
-    CIRITCAL_OPERATION(m_key_images,clear());
+    purge_caches();
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::is_transaction_ready_to_go(tx_details& txd, const crypto::hash& id)const 
   {
-    //not the best implementation at this time, sorry :(
-
-    if (is_tx_blacklisted(id))
+    if(is_tx_raw_id_blacklisted(txd.raw_tx_hash))
     {
       LOG_PRINT_L2("[is_transaction_ready_to_go]Tx " << id << " skipped as it blacklisted");
       return false;
@@ -1116,7 +1474,7 @@ namespace currency
           << std::setw(7) << txd.last_failed_height << " "
           << std::setw(9) << print16(txd.last_failed_id) << "    "
           << std::setw(3) << txd.tx.version << "   "
-          << (txd.kept_by_block ? "kept_by_block " : "") << (is_tx_blacklisted(tx.first) ? "BLACKLISTED " : "")
+          << (txd.kept_by_block ? "kept_by_block " : "") << (is_tx_raw_id_blacklisted(txd.raw_tx_hash) ? "BLACKLISTED " : "")
           << ENDL;
       }
       return ss.str();
@@ -1142,178 +1500,293 @@ namespace currency
 
     return ss.str();
   }
+  
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::fill_block_template(block &bl, 
-    bool pos, 
-    size_t median_size, 
-    const boost::multiprecision::uint128_t& already_generated_coins,
-    size_t &total_size, 
-    uint64_t &fee, 
-    uint64_t height, 
-    const std::list<transaction>& explicit_txs
-  )
+  bool tx_memory_pool::fill_template_with_gw_transactions(fill_block_template_context& context, std::list<txv>& txs_v_selected)
   {
-    LOCAL_READONLY_TRANSACTION();
-    //typedef transactions_container::value_type txv;
-    typedef std::pair<crypto::hash, std::shared_ptr<const tx_details> > txv;
-    
+    const uint64_t max_nonce_iterations = 100;
+    gw_nonce_cache gw_cache_local;
+    {
+      CRITICAL_REGION_LOCAL(m_cache_lock);
+      gw_cache_local = m_gw_nonce_cache;
+    }
+    std::unordered_map < gateway_address_id_type, uint64_t> gw_addr_to_next_nonce;
 
-    std::vector<txv> txs_v;
-    txs_v.reserve(m_db_transactions.size());
-    std::vector<size_t> txs; // selected transactions, vector of indices of txs_v
+    for(uint64_t i_offset = 0; i_offset != max_nonce_iterations; i_offset++)
+    {
+      std::list<txv> txs_v_candidates;
+      
+      for(auto it = gw_cache_local.begin(); it != gw_cache_local.end();)
+      {
+        uint64_t next_nonce = 0;
+        if(i_offset == 0)
+        {
+          next_nonce = m_blockchain.get_gw_next_nonce(it->first);
+          CHECK_AND_ASSERT_THROW_MES(next_nonce, "Internal error: GW not exist" << it->first << "in fill_template_with_gw_transactions");
+          gw_addr_to_next_nonce[it->first] = next_nonce;
+        }
+        else
+        {
+          auto it_addr = gw_addr_to_next_nonce.find(it->first);
+          if(it_addr == gw_addr_to_next_nonce.end())
+          {
+            LOG_PRINT_L0("Internal error: GW address " << it->first << " not found in the next nonce map");
+            return false;
+          }
+          next_nonce = it_addr->second + i_offset;
+        }
 
-    
-    //keep getting it as a values cz db items cache will keep it as unserialised object stored by shared ptrs 
-    m_db_transactions.enumerate_keys([&](uint64_t i, crypto::hash& k){txs_v.resize(i + 1); txs_v[i].first = k; return true;});
-    txs.resize(txs_v.size(), SIZE_MAX);
-    
-    for (uint64_t i = 0; i != txs_v.size(); i++)
-    {      
-      auto& k = txs_v[i].first;
-      txs_v[i].second = m_db_transactions.get(k);
-      if (!txs_v[i].second)
+        // check if next_nonce is present in the cache, if not, skip this address now and for all next iterations
+        auto it_nonce = it->second.find(next_nonce);
+        if(it_nonce == it->second.end())
+        {
+          gw_cache_local.erase(it++);
+          continue;
+        }
+        txs_v_candidates.push_back(txv(it_nonce->second, nullptr));
+        it++;
+      }
+
+      if(txs_v_candidates.empty())
+        break;
+
+      // load txs from the pool and check if they are ready to go
+      // typedef transactions_container::value_type txv;
+      bool r = load_txs_from_ids_and_sort(txs_v_candidates, false);
+      CHECK_AND_ASSERT_MES(r, false, "load_txs_from_ids_and_sort failed");
+      
+      // walk along the sorted txs and add them to the block template if they fit within the size limit and other checks
+      r = verify_candidate_entries(txs_v_candidates, context);
+      CHECK_AND_ASSERT_MES(r, false, "verify_candidate_entries failed");
+
+      //fill addresses that have left in the selection
+      std::set<gateway_address_id_type> addrs_left;
+      for (auto& txv : txs_v_candidates)
+      {
+        for (auto& in : txv.second->tx.vin)
+        {
+          if (in.type() == typeid(txin_gateway))
+          {
+            addrs_left.insert(boost::get<txin_gateway>(in).gateway_addr); 
+          }
+        }        
+      }
+      
+      //filter out gw_cache_local and leave there only "addrs_left"
+      for(auto it = gw_cache_local.begin(); it != gw_cache_local.end(); )
+      {
+        if (!addrs_left.count(it->first))
+        {
+          gw_cache_local.erase(it++);
+          continue;
+        }
+        it++;
+      }
+      
+      // look into txs that passed all checks and add them to txs_v_selected, the one that didn't work should be dismissed with it's whole gw branch
+      txs_v_selected.insert(txs_v_selected.end(), txs_v_candidates.begin(), txs_v_candidates.end());
+    }
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::load_txs_from_ids_and_sort(std::list<txv>& txs_v, bool exclude_gw)
+  {
+
+    for(auto it = txs_v.begin(); it != txs_v.end();)
+    {
+      auto& k = it->first;
+      it->second = m_db_transactions.get(k);
+      if(!it->second)
       {
         LOG_ERROR("Internal tx pool db error: key " << k << " was enumerated as key but couldn't get value");
         return false;
       }
-      txs[i] = i;
-    }
-
-    
-    
-    std::sort(txs.begin(), txs.end(), [&txs_v](size_t a, size_t b) -> bool {
-      boost::multiprecision::uint128_t a_, b_;
-      a_ = boost::multiprecision::uint128_t(txs_v[a].second->fee) * txs_v[b].second->blob_size;
-      b_ = boost::multiprecision::uint128_t(txs_v[b].second->fee) * txs_v[a].second->blob_size;
-      return a_ > b_;
-    });
-
-
-    size_t explicit_total_size = get_objects_blobsize(explicit_txs);
-    size_t current_size = explicit_total_size;
-    uint64_t current_fee = 0;
-    uint64_t best_money;
-
-    size_t blob_reserved_size = CURRENCY_COINBASE_BLOB_RESERVED_SIZE;
-    if (m_blockchain.is_hardfork_active(ZANO_HARDFORK_06))
-    {
-      blob_reserved_size = CURRENCY_COINBASE_BLOB_RESERVED_SIZE_HF6;
-    }
-
-    if (!get_block_reward(pos, median_size, blob_reserved_size, already_generated_coins, best_money, height)) {
-      LOG_ERROR("Block with just a miner transaction is already too large!");
-      return false;
-    }
-    size_t best_position = 0;
-    total_size = 0;
-    fee = 0;
-    uint64_t alias_count = 0;
-
-    // scan txs for alias reg requests - if there are such requests, don't process alias updates
-    bool alias_regs_exist = false;
-    for (auto txi : txs) 
-    {
-      tx_extra_info ei = AUTO_VAL_INIT(ei);
-      bool r = parse_and_validate_tx_extra(txs_v[txi].second->tx, ei);
-      CHECK_AND_ASSERT_MES(r, false, "parse_and_validate_tx_extra failed while looking up the tx pool");
-      if (!ei.m_alias.m_alias.empty() && !ei.m_alias.m_sign.size()) {
-        alias_regs_exist = true;
-        break;
-      }
-    }
-
-    const uint64_t tx_expiration_ts_median = m_blockchain.get_tx_expiration_median();
-
-    std::unordered_set<crypto::key_image> k_images;
-
-    for (size_t i = 0; i < txs.size(); i++)
-    {
-      txv &tx(txs_v[txs[i]]);
-
-      // expiration time check -- skip expired transactions
-      if (is_tx_expired(tx.second->tx, tx_expiration_ts_median))
+      CHECK_AND_ASSERT_THROW_MES(it->second->tx.vin.size(), "Internal error: unexpecteed transaction with empty inputs");
+      if(exclude_gw && it->second->tx.vin[0].type() == typeid(txin_gateway))
       {
-          txs[i] = SIZE_MAX;
-          continue;
-      } 
-      
+        // skip GW txs as it require differen order ruls
+        txs_v.erase(it++);
+        continue;
+      }
+      it++;
+    }
+
+    //trim if there was gw txs
+
+    txs_v.sort([](const txv& a, const txv& b) -> bool
+      {
+        CHECK_AND_ASSERT_THROW_MES(a.second && b.second, "Internal error: invalid txv in sorting");
+        boost::multiprecision::uint128_t a_, b_;
+        a_ = boost::multiprecision::uint128_t(a.second->fee) * b.second->blob_size;
+        b_ = boost::multiprecision::uint128_t(b.second->fee) * a.second->blob_size;
+        return a_ > b_;
+      });
+
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::verify_candidate_entries(std::list<txv>& txs_v, fill_block_template_context& context)
+  {
+    for(auto it = txs_v.begin(); it != txs_v.end();)
+    {
+      auto& tx = *it;
+      // expiration time check -- skip expired transactions
+      if(is_tx_expired(tx.second->tx, context.tx_expiration_ts_median))
+      {
+        txs_v.erase(it++);
+        continue;
+      }
+
       // alias checks
       tx_extra_info ei = AUTO_VAL_INIT(ei);
       bool r = parse_and_validate_tx_extra(tx.second->tx, ei);
       CHECK_AND_ASSERT_MES(r, false, "failed to validate transaction extra on unprocess_blockchain_tx_extra");
-      if (!ei.m_alias.m_alias.empty())
+      if(!ei.m_alias.m_alias.empty())
       {
-        bool update_an_alias = !ei.m_alias.m_sign.empty();
-        if ((alias_count >= MAX_ALIAS_PER_BLOCK) ||                   // IF this tx registers/updates an alias AND alias per block threshold exceeded
-          (update_an_alias && alias_regs_exist))                      // OR this tx updates an alias AND there are alias reg requests...
+        bool update_an_alias = has_alias_update_operation(tx.second->tx);
+        if((context.alias_count >= MAX_ALIAS_PER_BLOCK) ||  // IF this tx registers/updates an alias AND alias per block threshold exceeded
+           (update_an_alias && context.alias_regs_exist))  // OR this tx updates an alias AND there are alias reg requests...
         {
-          txs[i] = SIZE_MAX;                                          // ...skip this tx
+          txs_v.erase(it++);
           continue;
         }
       }
 
-      //is_transaction_ready_to_go can change tx_details in case of some errors, so we make local copy, 
-      //do check if it's changed and reassign it to db if needed
+      const uint64_t new_total_size = context.total_size + tx.second->blob_size;
+      uint64_t current_reward = 0;
+      const bool fits = (!context.manual_size_limit || new_total_size <= context.manual_size_limit) &&
+          get_block_reward(context.pos, context.median_size, new_total_size + context.blob_reserved_size, *context.already_generated_coins, current_reward, context.height) &&
+          context.best_money <= current_reward;
+
+      if(!fits)
+      {
+        txs_v.erase(it++);
+        continue;
+      }
+
+      // is_transaction_ready_to_go can change tx_details in case of some errors, so we make local copy,
+      // do check if it's changed and reassign it to db if needed
       tx_details local_copy_txd = *(tx.second);
       bool is_tx_ready_to_go_result = is_transaction_ready_to_go(local_copy_txd, tx.first);
-      if (!is_tx_ready_to_go_result && 
-        (local_copy_txd.last_failed_height != tx.second->last_failed_height || local_copy_txd.last_failed_id != tx.second->last_failed_id))
+      if(!is_tx_ready_to_go_result &&
+         (local_copy_txd.last_failed_height != tx.second->last_failed_height || local_copy_txd.last_failed_id != tx.second->last_failed_id))
       {
         m_db_transactions.begin_transaction();
         m_db_transactions.set(get_transaction_hash(local_copy_txd.tx), local_copy_txd);
         m_db_transactions.commit_transaction();
       }
 
-      if (!is_tx_ready_to_go_result || have_key_images(k_images, tx.second->tx)) {
-        txs[i] = SIZE_MAX;
+      if(!is_tx_ready_to_go_result || have_key_images(context.k_images, tx.second->tx))
+      {
+        txs_v.erase(it++);
         continue;
       }
-      append_key_images(k_images, tx.second->tx);
 
-      current_size += tx.second->blob_size;
-      current_fee += tx.second->fee;
 
-      uint64_t current_reward;
-      if (!get_block_reward(pos, median_size, current_size + blob_reserved_size, already_generated_coins, current_reward, height))
-      {
-        break; // current block size is too big
-      }
+      context.current_fee += tx.second->fee;
+      context.best_money = current_reward;
+      context.total_size += tx.second->blob_size;
+      context.fee = context.current_fee;
+      append_key_images(context.k_images, tx.second->tx);
 
-      if (best_money < current_reward + current_fee) {
-        best_money = current_reward + current_fee;
-        best_position = i + 1;
-        total_size = current_size;
-        fee = current_fee;
-      }
 
-      if (!ei.m_alias.m_alias.empty())
-        ++alias_count;
+      if(!ei.m_alias.m_alias.empty())
+        ++context.alias_count;
+      
+      it++;
     }
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool tx_memory_pool::fill_block_template(block &bl,
+    bool pos,
+    size_t median_size,
+    const boost::multiprecision::uint128_t& already_generated_coins,
+    size_t &total_size,
+    uint64_t &fee,
+    uint64_t height,
+    const std::list<transaction>& explicit_txs
+  )
+  {
+    LOCAL_READONLY_TRANSACTION();
 
-    for (size_t i = 0; i != txs.size(); i++)
+    fill_block_template_context fbt_context = {};
+    fbt_context.pos = pos;
+    fbt_context.median_size = median_size;
+    fbt_context.already_generated_coins = &already_generated_coins;
+    fbt_context.height = height;
+
+    const size_t explicit_total_size = get_objects_blobsize(explicit_txs);
+    fbt_context.total_size = explicit_total_size;
+    fbt_context.current_fee = 0;
+
+    fbt_context.blob_reserved_size = get_coinbase_blob_reserved_size(m_blockchain.is_hardfork_active(ZANO_HARDFORK_06)); // add_tx() relies on the same value, see get_tx_pool_max_tx_blob_size()
+
+    if (!get_block_reward(fbt_context.pos, fbt_context.median_size, fbt_context.blob_reserved_size, *fbt_context.already_generated_coins, fbt_context.best_money, fbt_context.height))
     {
-      if (txs[i] != SIZE_MAX)
+      LOG_ERROR("Block with just a miner transaction is already too large!");
+      return false;
+    }
+
+    fbt_context.fee = 0;
+    fbt_context.alias_count = 0;
+
+    // scan txs for alias reg requests - if there are such requests, don't process alias updates
+    fbt_context.alias_regs_exist = false;
+
+    fbt_context.tx_expiration_ts_median = m_blockchain.get_tx_expiration_median();
+    //load GW transactions first
+    std::list<txv> txs_v_gw;
+    fbt_context.manual_size_limit = CURRENCY_BLOCK_TEMPLATE_GW_TXS_SIZE_LIMIT;
+    bool r = fill_template_with_gw_transactions(fbt_context, txs_v_gw);
+    CHECK_AND_ASSERT_MES(r, false, "fill_template_with_gw_transactions failed");
+    
+    for(const auto& tx : txs_v_gw)
+    {
+      bl.tx_hashes.push_back(tx.first);
+      LOG_PRINT_L2("[fill_block_template]: Added tx[gw] to block: " << tx.first);
+    }
+
+    std::list<txv> txs_v;
+    // std::vector<size_t> txs;  // selected transactions, vector of indices of txs_v
+
+    m_db_transactions.enumerate_keys([&](uint64_t i, crypto::hash& k)
+                                      { txs_v.push_back(txv(k, nullptr)); return true; });
+
+    r = load_txs_from_ids_and_sort(txs_v, true);
+    CHECK_AND_ASSERT_MES(r, false, "load_txs_from_ids_and_sort failed");
+
+
+    for(auto txv : txs_v)
+    {
+      tx_extra_info ei = AUTO_VAL_INIT(ei);
+      bool r2 = parse_and_validate_tx_extra(txv.second->tx, ei);
+      CHECK_AND_ASSERT_MES(r2, false, "parse_and_validate_tx_extra failed while looking up the tx pool");
+      if(!ei.m_alias.m_alias.empty() && !has_alias_update_operation(txv.second->tx))
       {
-        txv &tx(txs_v[txs[i]]);
-        if (i < best_position)
-        {
-          bl.tx_hashes.push_back(tx.first);
-          LOG_PRINT_L2("[fill_block_template]: Added tx to block: " << tx.first);
-        }
-        /*else if (have_attachment_service_in_container(tx.second->tx.attachment, BC_OFFERS_SERVICE_ID, BC_OFFERS_SERVICE_INSTRUCTION_DEL))
-        {
-          // BC_OFFERS_SERVICE_INSTRUCTION_DEL transactions has zero fee, so include them here regardless of reward effectiveness
-          bl.tx_hashes.push_back(tx.first);
-          total_size += tx.second->blob_size;
-        }*/
+        fbt_context.alias_regs_exist = true;
+        break;
       }
     }
-    // add explicit transactions 
+    fbt_context.manual_size_limit = 0;
+    r = verify_candidate_entries(txs_v, fbt_context);
+    CHECK_AND_ASSERT_MES(r, false, "verify_candidate_entries failed");
+   
+    for(auto& txv : txs_v)
+    {
+      bl.tx_hashes.push_back(txv.first);
+      LOG_PRINT_L2("[fill_block_template]: Added tx to block: " << txv.first);
+    }
+
+    // add explicit transactions
     for (const auto& tx : explicit_txs)
     {
-      fee += get_tx_fee(tx);
+      fbt_context.fee += get_tx_fee(tx);
       bl.tx_hashes.push_back(get_transaction_hash(tx));
     }
+
+    total_size = fbt_context.total_size;
+    fee = fbt_context.fee;
     return true;
   }
   //---------------------------------------------------------------------------------
@@ -1374,6 +1847,8 @@ namespace currency
 
       res = m_db_transactions.init(TRANSACTION_POOL_CONTAINER_TRANSACTIONS);
       CHECK_AND_ASSERT_MES(res, false, "Unable to init db container");
+      res = m_db_raw_native_txs_cache.init(TRANSACTION_POOL_CONTAINER_RAW_NATIVE_TXS_CACHE);
+      CHECK_AND_ASSERT_MES(res, false, "Unable to init db container");
       res = m_db_black_tx_list.init(TRANSACTION_POOL_CONTAINER_BLACK_TX_LIST);
       CHECK_AND_ASSERT_MES(res, false, "Unable to init db container");
       res = m_db_alias_names.init(TRANSACTION_POOL_CONTAINER_ALIAS_NAMES);
@@ -1384,6 +1859,7 @@ namespace currency
       CHECK_AND_ASSERT_MES(res, false, "Unable to init db container");
 
       m_db_transactions.set_cache_size(1000);
+      m_db_raw_native_txs_cache.set_cache_size(1000);
       m_db_alias_names.set_cache_size(10000);
       m_db_alias_addresses.set_cache_size(10000);
       m_db_black_tx_list.set_cache_size(1000);
@@ -1399,7 +1875,8 @@ namespace currency
       {
         LOG_PRINT_L1("DB at " << db_folder_path << " is about to be deleted and re-created...");
         m_db_transactions.deinit();
-//        m_db_key_images_set.deinit();
+        m_db_raw_native_txs_cache.deinit();
+            //        m_db_key_images_set.deinit();
         m_db_black_tx_list.deinit();
         m_db_alias_names.deinit();
         m_db_alias_addresses.deinit();
@@ -1432,7 +1909,7 @@ namespace currency
       LOG_PRINT_L2(ss.str());
     }
 
-    load_keyimages_cache();
+    load_keyimages_and_nonce_cache();
 
     m_use_partial_tx_proof_validation = (command_line::has_arg(vm, arg_use_partial_tx_proof_validation) && command_line::get_arg(vm, arg_use_partial_tx_proof_validation));
 
@@ -1445,7 +1922,8 @@ namespace currency
 
     m_db_transactions.enumerate_items([&](uint64_t i, const crypto::hash& h, const tx_details &tx_entry)
     {
-      if (!m_blockchain.validate_tx_for_hardfork_specific_terms(tx_entry.tx, h))
+      blockchain_storage::transaction_verification_context btvc = { };
+      if (!m_blockchain.validate_tx_for_hardfork_specific_terms(tx_entry.tx, h, btvc))
         invalid_tx_ids.push_back(h);
       return true;
     });
@@ -1460,15 +1938,23 @@ namespace currency
     }
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::is_tx_blacklisted(const crypto::hash& id) const
+  uint64_t tx_memory_pool::get_next_available_nonce_for_gw(const currency::gateway_address_id_type& addr) const
   {
-    return m_db_black_tx_list.get(id) != nullptr;
+    CRITICAL_REGION_LOCAL(m_cache_lock);
+    auto it = m_gw_nonce_cache.find(addr);
+    if(it == m_gw_nonce_cache.end())
+      return 0;
+    
+    if(it->second.empty())
+      return 0;
+
+    return it->second.rbegin()->first + 1;
   }
   //---------------------------------------------------------------------------------
-  bool tx_memory_pool::load_keyimages_cache()
+  bool tx_memory_pool::load_keyimages_and_nonce_cache()
   {
-    CRITICAL_REGION_LOCAL(m_key_images_lock);
-    return get_key_images_from_tx_pool(m_key_images);    
+    CRITICAL_REGION_LOCAL(m_cache_lock);
+    return get_key_images_and_nonces_from_tx_pool(m_key_images, m_gw_nonce_cache);    
   }
   //---------------------------------------------------------------------------------
   bool tx_memory_pool::deinit()
@@ -1577,8 +2063,5 @@ namespace currency
     return true;
   }
 }
-
-#undef LOG_DEFAULT_CHANNEL 
-#define LOG_DEFAULT_CHANNEL NULL
 
 

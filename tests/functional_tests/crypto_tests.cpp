@@ -2103,25 +2103,101 @@ TEST(crypto, generators_precomp)
 
 TEST(crypto, eth_signature_basics)
 {
-  eth_secret_key sk{};
-  eth_public_key pk{};
+  const mp::uint256_t n("0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141"); // secp256k1 group order
+  auto load_uint256_t_from_be  = [](const uint8_t* p) { mp::uint256_t v; mp::import_bits(v, p, p + 32); return v; };
+  auto store_uint256_t_to_be   = [](mp::uint256_t v, uint8_t* p) { for(size_t i = 32; i != 0; --i, v >>= 8) p[i - 1] = static_cast<uint8_t>(v & 0xff); };
 
-  ASSERT_TRUE(generate_eth_key_pair(sk, pk));
-
-  eth_signature sig{};
   hash m = hash_helper_t::h("How many of you have ever felt personally victimized by elliptic curves?");
-  
-  ASSERT_TRUE(generate_eth_signature(m, sk, sig));
+  hash m2 = hash_helper_t::h("Raise your hand if you have ever had a high-S ECDSA behind your back");
 
-  const eth_signature const_sig = sig;
-  ASSERT_TRUE(verify_eth_signature(m, pk, const_sig));
-
-  for(size_t i = 0; i < sizeof sig; ++i)
+  for(size_t i = 0; i < 64; ++i)
   {
+    eth_secret_key sk{}, sk2{};
+    eth_public_key pk{}, pk2{};
+    ASSERT_TRUE(generate_eth_key_pair(sk, pk));
+    ASSERT_TRUE(generate_eth_key_pair(sk2, pk2));
+
+    eth_signature sig{};
+    ASSERT_TRUE(generate_eth_signature(m, sk, sig));
+
+    const eth_signature const_sig = sig;
+    ASSERT_TRUE(verify_eth_signature(m, pk, const_sig));
+
+    ASSERT_FALSE(verify_eth_signature(m2, pk, sig));
+    ASSERT_FALSE(verify_eth_signature(m, pk2, sig));
+
+    const mp::uint256_t s = load_uint256_t_from_be(sig.data + 32);
+    ASSERT_TRUE(s <= n / 2);
+
     eth_signature bad_sig = sig;
-    bad_sig.data[i] ^= 1 + (rand() % 254); // xor with a number fom [1; 255] to make sure this byte will change
+    store_uint256_t_to_be(n - s, bad_sig.data + 32); // (r, n - s) is a valid ECDSA signature too, but it is high-S
     ASSERT_FALSE(verify_eth_signature(m, pk, bad_sig));
+
+    for(const mp::uint256_t& v : { mp::uint256_t(0), n })
+    {
+      bad_sig = sig;
+      store_uint256_t_to_be(v, bad_sig.data);
+      ASSERT_FALSE(verify_eth_signature(m, pk, bad_sig));
+      bad_sig = sig;
+      store_uint256_t_to_be(v, bad_sig.data + 32);
+      ASSERT_FALSE(verify_eth_signature(m, pk, bad_sig));
+    }
+
+    for(size_t j = 0; j < sizeof sig; ++j)
+    {
+      bad_sig = sig;
+      bad_sig.data[j] ^= 1 + (rand() % 254); // xor with a number fom [1; 255] to make sure this byte will change
+      ASSERT_FALSE(verify_eth_signature(m, pk, bad_sig));
+    }
+
+    eth_public_key bad_pk = pk;
+    bad_pk.data[0] ^= 1; // 02 <-> 03, i.e. -P
+    ASSERT_FALSE(verify_eth_signature(m, bad_pk, sig));
+    bad_pk.data[0] = 0x04;
+    ASSERT_FALSE(verify_eth_signature(m, bad_pk, sig));
+    bad_pk = pk;
+    memset(bad_pk.data + 1, 0x00, 32); // x = 0 is not on the curve
+    ASSERT_FALSE(verify_eth_signature(m, bad_pk, sig));
+    memset(bad_pk.data + 1, 0xff, 32); // x >= p
+    ASSERT_FALSE(verify_eth_signature(m, bad_pk, sig));
   }
+
+  // secret key bounds: [1; n - 1], the corresponding public keys are G and -G
+  eth_public_key pk_1{};
+  ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", pk_1)); // compressed G: 02 (even y) | G.x
+  eth_public_key pk_nm1 = pk_1;
+  pk_nm1.data[0] = 0x03; // -G = (G.x, p - G.y): the same x, odd y
+
+  eth_secret_key sk{};
+  eth_signature sig{};
+  store_uint256_t_to_be(1, sk.data);
+  ASSERT_TRUE(generate_eth_signature(m, sk, sig));
+  ASSERT_TRUE(verify_eth_signature(m, pk_1, sig));
+  store_uint256_t_to_be(n - 1, sk.data);
+  ASSERT_TRUE(generate_eth_signature(m, sk, sig));
+  ASSERT_TRUE(verify_eth_signature(m, pk_nm1, sig));
+
+  for(const mp::uint256_t& v : { mp::uint256_t(0), n, n + 1 })
+  {
+    store_uint256_t_to_be(v, sk.data);
+    ASSERT_FALSE(generate_eth_signature(m, sk, sig));
+  }
+
+  // fixed signatures for the low-S boundary: sk = 1 (P = G), nonce k = 1  =>  r = G.x, s = m + r, so (G.x, s) signs m = s - G.x for any s
+  const mp::uint256_t G_x = load_uint256_t_from_be(pk_1.data + 1);
+  auto verify_fixed = [&](const mp::uint256_t& s)
+  {
+    hash fixed_m{};
+    eth_signature fixed_sig{};
+    store_uint256_t_to_be(s >= G_x ? s - G_x : s + (n - G_x), reinterpret_cast<uint8_t*>(&fixed_m));
+    store_uint256_t_to_be(G_x, fixed_sig.data);
+    store_uint256_t_to_be(s, fixed_sig.data + 32);
+    return verify_eth_signature(fixed_m, pk_1, fixed_sig);
+  };
+  ASSERT_TRUE(verify_fixed(1));
+  ASSERT_TRUE(verify_fixed(n / 2));
+  ASSERT_FALSE(verify_fixed(n / 2 + 1));
+  ASSERT_FALSE(verify_fixed(n - 1));
 
   return true;
 }
@@ -2396,6 +2472,107 @@ TEST(crypto, eddsa)
   LOG_PRINT_L0(ss.str());
 
   return success;
+}
+
+TEST(crypto, is_pub_key_valid_nonzero)
+{
+  auto to_eddsa = [](const public_key& pk) { eddsa_public_key edpk{}; memcpy(edpk.data, &pk, sizeof edpk); return edpk; };
+
+  //
+  // ed25519: public_key, eddsa_public_key
+  //
+  public_key pk = c_point_G.to_public_key();
+  ASSERT_TRUE(is_pub_key_valid_nonzero(pk));
+  ASSERT_TRUE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+
+  for(size_t i = 0; i < 64; ++i)
+  {
+    pk = (scalar_t::random() * c_point_G).to_public_key();
+    ASSERT_TRUE(is_pub_key_valid_nonzero(pk));
+    ASSERT_TRUE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+  }
+
+  pk = c_point_0.to_public_key();
+  ASSERT_FALSE(is_pub_key_valid_nonzero(pk));
+  ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+
+  for(size_t i = 0, n = sizeof canonical_torsion_elements / sizeof canonical_torsion_elements[0]; i < n; ++i)
+  {
+    point_t tor;
+    ASSERT_TRUE(tor.from_string(canonical_torsion_elements[i].string));
+
+    pk = tor.to_public_key();
+    ASSERT_FALSE(is_pub_key_valid_nonzero(pk));
+    ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+
+    pk = (c_point_G + tor).to_public_key(); // G + torsion is not in the main subgroup, but it is not of a small order either
+    ASSERT_TRUE(is_pub_key_valid_nonzero(pk));
+    ASSERT_TRUE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+  }
+
+  for(size_t i = 0, n = sizeof noncanonical_torsion_elements / sizeof noncanonical_torsion_elements[0]; i < n; ++i)
+  {
+    ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(noncanonical_torsion_elements[i], pk));
+    ASSERT_FALSE(is_pub_key_valid_nonzero(pk));
+    ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk)));
+  }
+
+  // y having no corresponding x
+  point_t tmp;
+  public_key pk_off_curve{};
+  uint8_t y = 2;
+  for(; y != 0; ++y)
+  {
+    pk_off_curve.data[0] = static_cast<char>(y);
+    if (!tmp.from_public_key(pk_off_curve))
+      break;
+  }
+  ASSERT_TRUE(y != 0);
+  ASSERT_FALSE(is_pub_key_valid_nonzero(pk_off_curve));
+  ASSERT_FALSE(is_pub_key_valid_nonzero(to_eddsa(pk_off_curve)));
+
+  //
+  // secp256k1: eth_public_key
+  //
+  for(size_t i = 0; i < 64; ++i)
+  {
+    eth_secret_key eth_sk{};
+    eth_public_key eth_pk{};
+    ASSERT_TRUE(generate_eth_key_pair(eth_sk, eth_pk));
+    ASSERT_TRUE(is_pub_key_valid_nonzero(eth_pk));
+  }
+
+  struct eth_pub_key_case_t
+  {
+    const char* string;
+    bool valid;
+  };
+
+  // p = fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f
+  const eth_pub_key_case_t eth_pub_key_cases[] = {
+    {"0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", true },  // G
+    {"0379be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", true },  // -G
+    {"020000000000000000000000000000000000000000000000000000000000000001", true },  // x = 1
+    {"000000000000000000000000000000000000000000000000000000000000000000", false},  // all zeros
+    {"0079be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 00
+    {"0179be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 01
+    {"0479be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 04 (uncompressed)
+    {"0679be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798", false},  // G.x, prefix 06 (hybrid)
+    {"020000000000000000000000000000000000000000000000000000000000000000", false},  // x = 0, not on the curve
+    {"020000000000000000000000000000000000000000000000000000000000000005", false},  // x = 5, not on the curve
+    {"02fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc2f", false},  // x = p
+    {"02fffffffffffffffffffffffffffffffffffffffffffffffffffffffefffffc30", false},  // x = p + 1, the same point as x = 1 if reduced
+    {"02ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", false}   // x = 2^256 - 1
+  };
+
+  for(const eth_pub_key_case_t& c : eth_pub_key_cases)
+  {
+    eth_public_key eth_pk{};
+    ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(c.string, eth_pk));
+    CHECK_AND_ASSERT_MES(is_pub_key_valid_nonzero(eth_pk) == c.valid, false, "unexpected result for " << c.string);
+  }
+
+  return true;
 }
 
 

@@ -942,7 +942,20 @@ bool pos_altblocks_validation::generate(std::vector<test_event_entry>& events) c
   //    stake_tx_out_id = i;
   //}
 
+  // tx_0 spends exactly one output (alice_money) and so has no change. With the default digit split its
+  // only destination becomes a single output whenever alice_money - 17 * fee has one nonzero digit
+  // (alice_money is a random 3-digit chunk of the coinbase), and since HF4 such a tx is rejected
+  // (CURRENCY_TX_MIN_ALLOWED_OUTS). The random split always gives at least two outputs.
+  const test_gentime_settings tgs_saved = test_generator::get_test_gentime_settings();
+  if (HF4_active)
+  {
+    test_gentime_settings tgs = tgs_saved;
+    tgs.split_strategy = tests_random_split_strategy;
+    test_generator::set_test_gentime_settings(tgs);
+  }
   MAKE_TX_FEE(events, tx_0, alice_acc, alice_acc, alice_money - TESTS_DEFAULT_FEE * 17, TESTS_DEFAULT_FEE * 17, blk_2);
+  test_generator::set_test_gentime_settings(tgs_saved);
+  CHECK_AND_ASSERT_MES(tx_0.vout.size() >= (HF4_active ? CURRENCY_TX_MIN_ALLOWED_OUTS : 1), false, "tx_0 has too few outputs: " << tx_0.vout.size());
   // tx_0 transfers all Alice's money, so it effectevily spends all outputs in stake_ts, make sure it does
   //CHECK_AND_ASSERT_MES(tx_0.vin.size() == stake_tx.vout.size(), false, "probably, tx_0 doesn't spend all Alice's money as expected, tx_0.vin.size()=" << tx_0.vin.size() << ", stake_tx.vout.size()=" << stake_tx.vout.size());
 
@@ -1011,9 +1024,9 @@ bool pos_altblocks_validation::generate(std::vector<test_event_entry>& events) c
   r = generate_pos_block_with_given_coinstake(generator, events, miner_acc, blk_2a, blk_0r.miner_tx, 0, blk_3aa);
   CHECK_AND_ASSERT_MES(r, false, "generate_pos_block_with_given_coinstake failed");
   if (HF4_active)
-    boost::get<zarcanum_sig>(blk_3aa.miner_tx.signatures[0]).y0.m_u64[1] = 5; // invalidate signature
+    boost::get<zarcanum_sig>(blk_3aa.miner_tx.signatures[0]).y0.m_u64[1] ^= 0x02; // invalidate signature
   else
-    boost::get<NLSAG_sig>(blk_3aa.miner_tx.signatures[0]).s[0].c.data[5] = 7; // invalidate signature
+    boost::get<NLSAG_sig>(blk_3aa.miner_tx.signatures[0]).s[0].c.data[5] ^= 0x01; // invalidate signature
   DO_CALLBACK(events, "mark_invalid_block");
   ADD_CUSTOM_EVENT(events, blk_3aa);
 

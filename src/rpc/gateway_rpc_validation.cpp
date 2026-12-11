@@ -189,7 +189,8 @@ namespace currency
 
     bool prevalidate_transaction(const transaction& tx, const blobdata& tx_blob, const crypto::hash& tx_id, const blockchain_storage& blockchain, std::string& error)
     {
-      if (!blockchain.validate_tx_for_hardfork_specific_terms(tx, tx_id))
+      blockchain_storage::transaction_verification_context tvc = { };
+      if(!blockchain.validate_tx_for_hardfork_specific_terms(tx, tx_id, tvc))
       {
         error = "Transaction does not satisfy current hardfork rules";
         return false;
@@ -245,6 +246,13 @@ namespace currency
     {
       if (!prevalidate_transaction(tx, tx_blob, tx_id, blockchain, error))
         return false;
+
+      if(!verify_transacion_proofs_witness(tx))
+      {
+        error = "Transaction witness proof validation failed";
+        return false;
+      }
+
       if (!blockchain.check_tx_inputs(tx, tx_id))
       {
         error = "Transaction input validation failed";

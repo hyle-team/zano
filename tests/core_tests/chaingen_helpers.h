@@ -166,6 +166,10 @@ inline bool mine_next_pow_block_in_playtime_with_given_txs(const currency::accou
         CHECK_AND_ASSERT_MES(ok, false, "generate_tx_balance_proof_hf6 failed for alt-chain coinbase");
       }
     }
+
+    // the coinbase prefix (and maybe its proofs) has been changed, so the tx must be sealed again (HF8+, does nothing for earlier txs)
+    r = currency::generate_transacion_proofs_witness(b.miner_tx, cbtr.miner_tx_tgc);
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed for alt-chain coinbase");
   }
   else
   {
@@ -331,13 +335,12 @@ inline std::string gen_random_alias(size_t len)
 }
 
 template<typename alias_entry_t>
-inline bool put_alias_via_tx_to_list(const currency::hard_forks_descriptor& hf, // <-- TODO: remove this
-    std::vector<test_event_entry>& events,
-    std::list<currency::transaction>& tx_set,
+inline bool construct_alias_tx(std::vector<test_event_entry>& events,
     const currency::block& head_block,
     const currency::account_base& miner_acc,
     const alias_entry_t& ae,
-    test_generator& generator)
+    test_generator& generator,
+    currency::transaction& tx)
 {
   std::vector<currency::extra_v> extra;
   extra.push_back(ae);
@@ -368,19 +371,43 @@ inline bool put_alias_via_tx_to_list(const currency::hard_forks_descriptor& hf, 
 
   size_t tx_hardfork_id{};
   uint64_t tx_version = currency::get_tx_version_and_hardfork_id(get_block_height(head_block) + 1, generator.get_hardforks(), tx_hardfork_id); // assuming the tx will be in the next block (head_block + 1)
-  tx_set.emplace_back();
-  r = construct_tx(miner_acc.get_keys(), sources, destinations, extra, empty_attachment, tx_set.back(), tx_version, tx_hardfork_id, generator.last_tx_generated_secret_key, 0);
-  PRINT_EVENT_N_TEXT(events, "put_alias_via_tx_to_list()");
-  events.push_back(tx_set.back());
+  r = construct_tx(miner_acc.get_keys(), sources, destinations, extra, empty_attachment, tx, tx_version, tx_hardfork_id, generator.last_tx_generated_secret_key, 0);
+  CHECK_AND_ASSERT_MES(r, false, "alias: construct_tx failed");
 
   // make sure the tx's amount commitments balance each other correctly 
   uint64_t burnt_amount = 0;
-  if (!check_native_coins_amount_burnt_in_outs(tx_set.back(), alias_reward, &burnt_amount))
+  if (!check_native_coins_amount_burnt_in_outs(tx, alias_reward, &burnt_amount))
   {
     CHECK_AND_ASSERT_MES(false, false, "alias reward was not found, expected: " << currency::print_money_brief(alias_reward)
-      << "; burnt: " << (tx_set.back().version <= TRANSACTION_VERSION_PRE_HF4 ? currency::print_money_brief(burnt_amount) : "hidden") << "; tx: " << get_transaction_hash(tx_set.back()));
+      << "; burnt: " << (tx.version <= TRANSACTION_VERSION_PRE_HF4 ? currency::print_money_brief(burnt_amount) : "hidden") << "; tx: " << get_transaction_hash(tx));
   }
 
+  return true;
+}
+
+template<typename alias_entry_t>
+inline bool put_alias_via_tx_to_list(const currency::hard_forks_descriptor& hf, // <-- TODO: remove this
+    std::vector<test_event_entry>& events,
+    std::list<currency::transaction>& tx_set,
+    const currency::block& head_block,
+    const currency::account_base& miner_acc,
+    const alias_entry_t& ae,
+    test_generator& generator,
+    const crypto::secret_key* p_alias_proof_sk = nullptr, // HF8+: alias_operation_proof is made with this key (alias owner or alias authority)
+    bool alias_registration = false)
+{
+  tx_set.emplace_back();
+  bool r = construct_alias_tx(events, head_block, miner_acc, ae, generator, tx_set.back());
+  CHECK_AND_ASSERT_MES(r, false, "construct_alias_tx failed");
+  if (p_alias_proof_sk)
+  {
+    r = currency::generate_alias_operation_proof(alias_registration, get_transaction_hash(tx_set.back()), *p_alias_proof_sk, ae, tx_set.back());
+    CHECK_AND_ASSERT_MES(r, false, "generate_alias_operation_proof failed");
+    r = currency::generate_transacion_proofs_witness(tx_set.back(), generator.last_tx_generated_secret_key); // the witness covers tx.proofs
+    CHECK_AND_ASSERT_MES(r, false, "generate_transacion_proofs_witness failed");
+  }
+  PRINT_EVENT_N_TEXT(events, "put_alias_via_tx_to_list()");
+  events.push_back(tx_set.back());
   return true;
 }
 
@@ -529,8 +556,9 @@ bool invoke_text_json_for_core(currency::core& c, const std::string& method_name
 //---------------------------------------------------------------
 
 // callback: bool cb(const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -- should populate gw_spend_secret; returns true to actually sign with generic_schnorr_sig, false to skip
+// tx_secret_key: signatures are covered by the tx proofs witness, so the tx is sealed again after the signing (HF8+, does nothing for earlier txs)
 template<typename callback_t>
-bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::transaction& tx)
+bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::transaction& tx, const crypto::secret_key& tx_secret_key)
 {
   crypto::hash tx_id_for_signing = get_transaction_hash(tx);
   for(size_t i = 0; i < tx.signatures.size(); ++i)
@@ -553,6 +581,7 @@ bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::
       CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig<crypto::gt_G>(hash_to_sign, ss * crypto::c_point_G, ss, gss));
     }
   }
+  CHECK_AND_ASSERT_MES(currency::generate_transacion_proofs_witness(tx, tx_secret_key), false, "generate_transacion_proofs_witness failed");
   return true;
 }
 
