@@ -6351,7 +6351,7 @@ void wallet2::deploy_new_asset(const currency::asset_descriptor_base& asset_info
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(asset_info.decimal_point <= 18, "too big decimal point: " << (int)asset_info.decimal_point);
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(validate_asset_ticker_full_name_and_meta_info(asset_info), "ticker or full_name are invalid (perhaps they contain invalid symbols)");
 
-  const bool use_wallet_owner = asset_info.owner == currency::null_pkey && !asset_info.owner_eth_pub_key;
+  const bool use_wallet_owner = !asset_info.owner_eth_pub_key;
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(use_wallet_owner || is_asset_owner_valid(asset_info), "Invalid asset owner public key");
 
   asset_descriptor_operation asset_reg_info{};

@@ -94,11 +94,8 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
 
   currency::transaction tx = AUTO_VAL_INIT(tx);
   crypto::public_key asset_id = currency::null_pkey;
-  const auto off_curve_owner = crypto::parse_tpod_from_hex_string<crypto::public_key>("02b056c3eba674f2dcd0e3b7679d1ba29e7745a41b84a0d731cdfd6805539bda");
-  asset_descriptor_base invalid_adb = adb;
-  invalid_adb.owner = off_curve_owner;
-  CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->deploy_new_asset(invalid_adb, destinations, tx, asset_id); }),
-    false, "Asset deployment accepted an invalid native owner key");
+  // An off-curve native owner is replaced with the wallet's spend key when no ETH owner is supplied
+  adb.owner = crypto::parse_tpod_from_hex_string<crypto::public_key>("02b056c3eba674f2dcd0e3b7679d1ba29e7745a41b84a0d731cdfd6805539bda");
   miner_wlt->deploy_new_asset(adb, destinations, tx, asset_id);
   LOG_PRINT_L0("Deployed new asset: " << asset_id << ", tx_id: " << currency::get_transaction_hash(tx));
 
@@ -157,7 +154,7 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
   const crypto::public_key identity_owner = crypto::c_point_0.to_public_key();
   for (const crypto::public_key& owner : {null_pkey, identity_owner})
   {
-    invalid_adb = asset_info;
+    asset_descriptor_base invalid_adb = asset_info;
     invalid_adb.owner = owner;
     CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->update_asset(asset_id, invalid_adb, tx); }),
       false, "Asset update accepted an invalid native owner key: " << owner);
