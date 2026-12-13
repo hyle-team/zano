@@ -28,6 +28,13 @@ namespace tools
     virtual ~i_wallet_provider() = default;
   };
 
+  struct i_multiwallet_provider
+  {
+    virtual void get_wallets(std::vector<wallet_public::wallet_entry_info>& wallets) = 0;
+    virtual bool select_wallet(uint64_t wallet_id) = 0;
+    virtual ~i_multiwallet_provider() = default;
+  };
+
   struct wallet_rpc_locker
   {
     wallet_rpc_locker(i_wallet_provider* wallet_provider) :m_pwallet_provider(wallet_provider)
@@ -86,7 +93,7 @@ namespace tools
     typedef epee::net_utils::connection_context_base connection_context;
 
     wallet_rpc_server(std::shared_ptr<wallet2> wptr);
-    wallet_rpc_server(i_wallet_provider* provider_ptr);
+    wallet_rpc_server(i_wallet_provider* provider_ptr, i_multiwallet_provider* multiwallet_provider_ptr = nullptr);
 
     const static command_line::arg_descriptor<std::string> arg_rpc_bind_port;
     const static command_line::arg_descriptor<std::string> arg_rpc_bind_ip;
@@ -286,6 +293,7 @@ namespace tools
   private:
     std::shared_ptr<i_wallet_provider> m_pwallet_provider_sh_ptr;
     i_wallet_provider* m_pwallet_provider;
+    i_multiwallet_provider* m_multiwallet_provider = nullptr;
     std::string m_port;
     std::string m_bind_ip;
     bool m_do_mint;

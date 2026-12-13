@@ -47,7 +47,7 @@ struct wallet_lock_time_watching_policy
 };
 
 
-class wallets_manager : public i_backend_wallet_callback, public tools::i_wallet_provider, epee::net_utils::http::i_chain_handler
+class wallets_manager : public i_backend_wallet_callback, public tools::i_wallet_provider, private tools::i_multiwallet_provider
 {
 
 public:
@@ -221,21 +221,11 @@ private:
 //#endif
   //--------
 
-  BEGIN_URI_MAP2_VIRTUAL()
-    BEGIN_JSON_RPC_MAP("/json_rpc")
-      //MULTIWALLET APIs
-      MAP_JON_RPC_WE("mw_get_wallets", on_mw_get_wallets, tools::wallet_public::COMMAND_MW_GET_WALLETS)
-      MAP_JON_RPC_WE("mw_select_wallet", on_mw_select_wallet, tools::wallet_public::COMMAND_MW_SELECT_WALLET)
-      CHAIN_TO_PHANDLER(m_prpc_chain_handler)
-    END_JSON_RPC_MAP()
-    CHAIN_TO_PHANDLER(m_prpc_chain_handler)
-  END_URI_MAP2()
+  //----- i_multiwallet_provider ------
+  virtual void get_wallets(std::vector<tools::wallet_public::wallet_entry_info>& wallets) override;
+  virtual bool select_wallet(uint64_t wallet_id) override;
+  //--------
 
-  bool on_mw_get_wallets(const tools::wallet_public::COMMAND_MW_GET_WALLETS::request& req, tools::wallet_public::COMMAND_MW_GET_WALLETS::response& res, epee::json_rpc::error& er, epee::net_utils::connection_context_base& cntx);
-  bool on_mw_select_wallet(const tools::wallet_public::COMMAND_MW_SELECT_WALLET::request& req, tools::wallet_public::COMMAND_MW_SELECT_WALLET::response& res, epee::json_rpc::error& er, epee::net_utils::connection_context_base& cntx);
-
-
-  epee::net_utils::http::i_chain_handler* m_prpc_chain_handler = nullptr;
   std::thread m_main_worker_thread;
   
   std::atomic<bool> m_stop_singal_sent;
