@@ -752,12 +752,8 @@ namespace tools
           return false;
         }
       }
-      w.get_wallet()->set_tids_to_be_only_used_in_the_next_transfer(req.out_ids_to_spend);
     }
-    auto slh = epee::misc_utils::create_scope_leave_handler([&](){
-      if (!req.out_ids_to_spend.empty())
-        w.get_wallet()->set_tids_to_be_only_used_in_the_next_transfer(std::vector<uint64_t>()); // reset    
-    });
+    ctp.out_ids_to_spend = req.out_ids_to_spend;
 
     w.get_wallet()->transfer(ctp, result, true, &unsigned_tx_blob_str);
     res.used_out_ids = result.ftp.selected_transfers;

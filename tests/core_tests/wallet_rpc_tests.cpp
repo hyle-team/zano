@@ -336,6 +336,37 @@ bool wallet_rpc_transfer::c1(currency::core& c, size_t ev_index, const std::vect
   //CHECK_AND_ASSERT_MES(currency::count_type_in_variant_container<tx_receiver>(pche->tx.extra) == 0, false, "tx_receiver: incorrect count of items");
   //CHECK_AND_ASSERT_MES(currency::count_type_in_variant_container<tx_payer>(pche->tx.extra) == 1, false, "tx_payer: incorrect count of items");*/
 
+  // spend one mature block reward selected explicitly by its wallet output ID
+  req.destinations.front().amount = MK_TEST_COINS(1) / 2;
+  miner_wlt->enumerate_transfers([&](uint64_t id, const tools::transfer_details& out)
+    {
+      if (out.amount() != CURRENCY_BLOCK_REWARD || !miner_wlt->is_transfer_ready_to_go(out, req.mixin))
+        return true;
+      req.out_ids_to_spend.push_back(id);
+      return false;
+    });
+  CHECK_AND_ASSERT_MES(!req.out_ids_to_spend.empty(), false, "No spendable block reward in the test wallet");
+
+  res = {};
+  r = miner_wlt_rpc.on_transfer(req, res, je, ctx);
+  CHECK_AND_ASSERT_MES(r, false, "Restricted transfer failed: " << je.message);
+  CHECK_AND_ASSERT_MES(res.used_out_ids == req.out_ids_to_spend, false, "Restricted transfer spent an unexpected output");
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+
+  // the only allowed output is now spent the transfer must fail without using another output
+  res = {};
+  je = {};
+  r = miner_wlt_rpc.on_transfer(req, res, je, ctx);
+  CHECK_AND_ASSERT_MES(!r, false, "Transfer unexpectedly succeeded with a spent output");
+  CHECK_AND_ASSERT_EQ(je.code, WALLET_RPC_ERROR_CODE_NOT_ENOUGH_MONEY);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+
+  req.out_ids_to_spend.clear();
+  res = {};
+  je = {};
+  r = miner_wlt_rpc.on_transfer(req, res, je, ctx);
+  CHECK_AND_ASSERT_MES(r, false, "Unrestricted transfer after the failed request: " << je.message);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
 
   return true;
 }

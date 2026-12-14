@@ -8382,6 +8382,14 @@ void wallet2::remove_transfer_from_transfers_cache(uint64_t amount, uint64_t ind
 //----------------------------------------------------------------------------------------------------
 bool wallet2::select_transfers(assets_selection_context& needed_money_map, size_t fake_outputs_count, uint64_t /*dust_threshold*/, std::vector<uint64_t>& selected_indicies)
 {
+  const auto* ctp = m_current_context.pconstruct_tx_param;
+  if (ctp && !ctp->out_ids_to_spend.empty())
+  {
+    auto clear_cache = epee::misc_utils::create_scope_leave_handler([this]() { m_found_free_amounts.clear(); });
+    set_tids_to_be_only_used_in_the_next_transfer(ctp->out_ids_to_spend);
+    return select_indices_for_transfer(needed_money_map, fake_outputs_count, selected_indicies);
+  }
+
   prepare_free_transfers_cache(fake_outputs_count);
   return select_indices_for_transfer(needed_money_map, fake_outputs_count, selected_indicies);
 }
