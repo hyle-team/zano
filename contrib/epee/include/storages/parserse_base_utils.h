@@ -26,6 +26,8 @@
 #pragma once 
 #include <algorithm>
 #include <ios>
+#include <iterator>
+#include <boost/locale/utf.hpp>
 
 namespace epee 
 {
@@ -68,52 +70,71 @@ namespace misc_utils
       return res;
     }
 
-    /* Escapes JSON control characters and ASCII control characters (00h-1Fh => \u00XX) according to JSON reference.
-       UTF-8-safe.
-       from https://www.json.org/ :
-       char --  any-Unicode-character-except-"-or-\-or-control-character: \"  \\  \/  \b  \f  \n  \r  \t  \uDDDD
-    */
+    namespace detail
+    {
+      inline int hex_digit(char c)
+      {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+        return -1;
+      }
+
+      inline int decode_byte_escape(const char* current, const char* end)
+      {
+        if (end - current < 4 || current[0] != '\\' || current[1] != 'x')
+          return -1;
+
+        const int high = hex_digit(current[2]);
+        const int low = hex_digit(current[3]);
+        return high >= 0 && low >= 0 ? (high << 4) | low : -1;
+      }
+    }
+
+    // the byte layer uses one marker, \xHH,protect a literal marker by spelling its backslash as \x5C before applying json escaping
     inline std::string transform_to_json_escape_sequence(const std::string& str)
     {
       std::string result;
-
-      static const char hex_map[17] = "0123456789abcdef";
-      static const std::string su00 = "\\u00";
-
-      const char* c_str = str.c_str();
-      for(size_t i = 0, len = str.length(); i < len; ++i)
+      static const char hex_map[] = "0123456789ABCDEF";
+      const char* current = str.data();
+      const char* end = current + str.size();
+      while (current != end)
       {
-        char c = c_str[i];
-        switch(c)
+        const unsigned char byte = *current;
+        if (byte >= 0x20 && byte <= 0x7e)
         {
-        case '\b':   // ASCII 08h
-          result += "\\b";
-          break;
-        case '\t':   // ASCII 09h
-          result += "\\t";
-          break;
-        case '\n':   // ASCII 0Ah
-          result += "\\n";
-          break;
-        case '\f':   // ASCII 0Ch
-          result += "\\f";
-          break;
-        case '\r':   // ASCII 0Dh
-          result += "\\r";
-          break;
-        case '"':    // ASCII 22h
-        case '\\':   // ASCII 5Ch
-        case '/':    // ASCII 2Fh
-          result.push_back('\\');
-          result.push_back(c);
-          break;
-
-        default:
-          if (static_cast<unsigned char>(c) < 0x20)
-            result += su00 + hex_map[(c >> 4) & 0xf] + hex_map[c & 0xf]; // encode all other control characters as \uDDDD
+          if (*current == '\\') // if backslash, check if it a byte escape
+            result += detail::decode_byte_escape(current, end) >= 0 ? R"(\\x5C)" : R"(\\)";
+          else if (*current == '"')
+            result += "\\\"";
           else
-            result.push_back(c);
+            result.push_back(*current);
+          ++current;
+          continue;
         }
+
+        const char* next = current;
+        const auto value = boost::locale::utf::utf_traits<char>::decode(next, end); // try to read utf8
+        if (value == boost::locale::utf::illegal || value == boost::locale::utf::incomplete)
+        {
+          //just save as this byte using \xHH notation
+          //std::string byte = "\xA6" // just one byte A6
+          result += R"(\\x)";                   // \\x
+          result.push_back(hex_map[byte >> 4]); // \\xA
+          result.push_back(hex_map[byte & 0xf]);// \\xA6
+          ++current;
+          continue;
+        }
+
+        char16_t units[2];// for \uXXXX, [2] cuz for example specific 😀 needs a surrogate pair like D83D and DE00
+        const auto units_end = boost::locale::utf::utf_traits<char16_t>::encode(value, units); // points past the last UTF-16 unit written
+        for (const char16_t* unit = units; unit != units_end; ++unit)
+        {
+          result += "\\u";
+          for (int shift = 12; shift >= 0; shift -= 4) // take four hex digits from high to low
+            result.push_back(hex_map[(*unit >> shift) & 0xf]); // \uD -> \uD8 -> \uD83 -> \uD83D
+        }
+        current = next;
       }
       return result;
     }
@@ -129,7 +150,7 @@ namespace misc_utils
       \'     Apostrophe or single quote
       \"     Double quote
       \\     Backslash character
-      \u00XY ASCII character with code 0xXY
+      \uXXXX Unicode code unit
 
       */
       inline void match_string2(std::string::const_iterator& star_end_string, std::string::const_iterator buf_end, std::string& val)
@@ -167,47 +188,99 @@ namespace misc_utils
               val.push_back('/');break;
             case 'u':  // \uDDDD sequence
               {
-                bool ok = false;
-                size_t chars_left = buf_end - it - 1;
-                size_t chars_to_get = std::min(static_cast<size_t>(4), chars_left); // in [0, 4]
-                char tmp[10] = {0};
-                memcpy(tmp, &(*(it+1)), chars_to_get);
-                it = it + chars_to_get; // move forward to skip 0..4 digits
-                if (chars_to_get == 4)
+                const auto read_code_unit = [&it, buf_end]()
                 {
-                  char *p_last_decoded_char = nullptr;
-                  unsigned long value = strtoul(tmp, &p_last_decoded_char, 16); // expected value is from 0x0000 (\u0000) to 0x00ff (\u00ff)
-                  if (value <= 0xff && p_last_decoded_char - tmp == 4)
+                  size_t chars_left = buf_end - it - 1;
+                  if (chars_left < 4)
+                    ASSERT_MES_AND_THROW("JSON incomplete \\u escape sequence");
+                  unsigned long value = 0;
+                  for (size_t i = 0; i < 4; ++i)
                   {
-                    val.push_back(static_cast<char>(value));
-                    ok = true;
+                    const int digit = detail::hex_digit(*++it);
+                    if (digit < 0)
+                      ASSERT_MES_AND_THROW("JSON invalid hex digit in \\u escape sequence");
+                    value = (value << 4) + digit;
                   }
-                }
-                if (!ok)
+                  return value;
+                };
+                unsigned long value = read_code_unit();
+                if (value >= 0xd800 && value <= 0xdbff)
                 {
-                  LOG_PRINT_L0("JSON invalid escape sequence: \\u" << tmp);
+                  size_t chars_left = buf_end - it - 1;
+                  if (chars_left < 6 || *(it + 1) != '\\' || *(it + 2) != 'u')
+                    ASSERT_MES_AND_THROW("JSON missing low surrogate in \\u escape sequence");
+                  it += 2;
+                  unsigned long low = read_code_unit();
+                  if (low < 0xdc00 || low > 0xdfff)
+                    ASSERT_MES_AND_THROW("JSON invalid low surrogate in \\u escape sequence");
+                  value = 0x10000 + ((value - 0xd800) << 10) + (low - 0xdc00);
                 }
+                else if (value >= 0xdc00 && value <= 0xdfff)
+                  ASSERT_MES_AND_THROW("JSON unexpected low surrogate in \\u escape sequence");
+                boost::locale::utf::utf_traits<char>::encode(static_cast<boost::locale::utf::code_point>(value), std::back_inserter(val));
               }
               break;
             default:
-              val.push_back(*it);
               LOG_PRINT_L0("JSON unknown escape sequence :0x" << std::hex << (int)(uint8_t)*it);
+              --it; // drop the backslash and read the character normally on the next iteration
             }
             escape_mode = false;
           }else if(*it == '"')
           {
             star_end_string = it;
-            return;
+            break;
           }else if(*it == '\\')
           {
             escape_mode = true;
           }          
           else
           {
-            val.push_back(*it); 
+            const unsigned char byte = *it;
+            if (byte < 0x20)
+              ASSERT_MES_AND_THROW("JSON unescaped control character");
+            // for older versions writers emitted high bytes verbatim inside strings
+            /*
+              if (byte >= 0x80)
+              {
+                auto next = it;
+                auto value = boost::locale::utf::utf_traits<char>::decode(next, buf_end);
+                if (value == boost::locale::utf::illegal || value == boost::locale::utf::incomplete)
+                  ASSERT_MES_AND_THROW("JSON invalid UTF-8 string");
+                val.append(it, next);
+                it = next - 1;
+                continue;
+              }
+            */
+            val.push_back(*it);
           }
         }
-        ASSERT_MES_AND_THROW("Failed to match string in json entry: " << std::string(star_end_string, buf_end));
+        if (it == buf_end)
+          ASSERT_MES_AND_THROW("Failed to match string in json entry: " << std::string(star_end_string, buf_end));
+
+        // decode markers in place after JSON unescaping
+        // \x5CxA6 -> literal \xA6: decode \x5C and continue reading at xA6
+        // \\xA6 -> bytes 5C A6: copy the first backslash, then decode the marker
+        size_t read = val.find('\\');
+        if (read == std::string::npos)
+          return;
+
+        const char* const input = val.data();
+        const char* const end = input + val.size();
+        size_t write = read; // keep prefix before the first backslash
+        while (input + read != end)
+        {
+          const int byte = detail::decode_byte_escape(input + read, end);
+          if (byte >= 0)
+          {
+            val[write++] = static_cast<char>(byte);
+            read += 4; // consume entire \xHH marker
+          }
+          else
+          {
+            val[write++] = input[read++];
+          }
+        }
+        val.resize(write); // A6 78 41 36 -> A6 when write == 1
       }
       inline bool match_string(std::string::const_iterator& star_end_string, std::string::const_iterator buf_end, std::string& val)
       {
@@ -228,7 +301,7 @@ namespace misc_utils
         is_float_val = false;
         for(std::string::const_iterator it = star_end_string;it != buf_end;it++)
         {
-          if(isdigit(*it) || (it == star_end_string && *it == '-') || (val.size() && *it == '.' ) || (is_float_val && (*it == 'e' || *it == 'E' || *it == '-' || *it == '+' )) )
+          if(isdigit(static_cast<unsigned char>(*it)) || (it == star_end_string && *it == '-') || (val.size() && *it == '.' ) || (is_float_val && (*it == 'e' || *it == 'E' || *it == '-' || *it == '+' )) )
           {
             if(!val.size() &&  *it == '-')
               is_signed_val = true;
@@ -268,7 +341,7 @@ namespace misc_utils
 
         for(std::string::const_iterator it = star_end_string;it != buf_end;it++)
         {
-          if(!isalpha(*it))
+          if(!isalpha(static_cast<unsigned char>(*it)))
           {
             val.assign(star_end_string, it);
             if(val.size())
