@@ -126,7 +126,7 @@ namespace misc_utils
           continue;
         }
 
-        char16_t units[2];// for \uXXXX, [2] cuz for example specific 😀 needs a surrogate pair like D83D and DE00
+        char16_t units[2];// for \uXXXX, [2] cuz for example U+1F600 (grinning face) needs a surrogate pair like D83D and DE00
         const auto units_end = boost::locale::utf::utf_traits<char16_t>::encode(value, units); // points past the last UTF-16 unit written
         for (const char16_t* unit = units; unit != units_end; ++unit)
         {
