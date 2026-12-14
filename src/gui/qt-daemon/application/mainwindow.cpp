@@ -621,12 +621,20 @@ QString MainWindow::get_log_file(const QString& param)
 void  MainWindow::store_window_pos()
 {
   TRY_ENTRY();
-  QPoint pos = this->pos();
-  QSize sz = this->size();
-  m_config.m_window_position.first = pos.x();
-  m_config.m_window_position.second = pos.y();
-  m_config.m_window_size.first = sz.height();
-  m_config.m_window_size.second = sz.width();
+  const bool maximized = this->isMaximized();
+  if (!maximized)
+  {
+    const QPoint pos = this->pos();
+    m_config.m_window_position.first = pos.x();
+    m_config.m_window_position.second = pos.y();
+  }
+
+  const QSize sz = maximized ? this->normalGeometry().size() : this->size();
+  if (!sz.isEmpty())
+  {
+    m_config.m_window_size.first = sz.height();
+    m_config.m_window_size.second = sz.width();
+  }
 
   CATCH_ENTRY2(void());
 }
@@ -634,8 +642,7 @@ void MainWindow::store_pos(bool consider_showed)
 {
   TRY_ENTRY();
   m_config.is_maximazed = this->isMaximized();
-  //here position supposed to be filled from last unserialize  or filled on maximize handler
-  if (!m_config.is_maximazed)
+  if (consider_showed || !m_config.is_maximazed)
     store_window_pos();
   if (consider_showed)
     m_config.is_showed = this->isVisible();
@@ -645,8 +652,12 @@ void MainWindow::store_pos(bool consider_showed)
 void MainWindow::restore_pos(bool consider_showed)
 {
   TRY_ENTRY();
+  const QSize window_size(m_config.m_window_size.second, m_config.m_window_size.first);
   if (consider_showed)
   {
+    if (m_config.is_maximazed)
+      this->resize(window_size);
+
     if (m_config.is_showed)
       this->showNormal();
     else
@@ -674,13 +685,10 @@ void MainWindow::restore_pos(bool consider_showed)
     else
     {
       QPoint pos = AUTO_VAL_INIT(pos);
-      QSize sz = AUTO_VAL_INIT(sz);
       pos.setX(m_config.m_window_position.first);
       pos.setY(m_config.m_window_position.second);
-      sz.setHeight(m_config.m_window_size.first);
-      sz.setWidth(m_config.m_window_size.second);
       this->move(pos);
-      this->resize(sz);
+      this->resize(window_size);
     }
   }
 
