@@ -4,6 +4,7 @@
 //
 #pragma once
 #include <cstdint>
+#include <string_view>
 #include "hash.h"
 
 namespace crypto
@@ -16,6 +17,11 @@ namespace crypto
   struct slh_dsa_seed
   {
     uint8_t data[48];
+  };
+  
+  struct slh_dsa_opt_randomness
+  {
+    uint8_t data[16];     // 16 bytes for every 128-bit parameter set, including SHAKE-128s
   };
 
   struct slh_dsa_secret_key
@@ -40,7 +46,15 @@ namespace crypto
 
   bool verify_slh_dsa_signature(const hash& m, const slh_dsa_public_key& pk, const slh_dsa_signature& sig) noexcept;
 
-  // TODO: add low-level gen/sig implementation to support NIST ACVP sigGen/sigVer vectors
-  // (need a lower-level sign/verify taking an arbitrary-length message, a context string and opt_rand (16 bytes or deterministic))
+  //
+  // low-level gen/sig implementation (mainly to support NIST ACVP sigGen/sigVer vectors for tests)
+  //
+  
+  // opt_rand - optional randomness (manly for tests), opt_rand = nullptr is the default option and means OpenSSL handles the randomness by itself
+  // deterministic - if true, the signature is deterministic; if optional randomness is passed then deterministic shouldn't be 'true'
+  bool generate_slh_dsa_signature(std::string_view message, std::string_view context_string, const slh_dsa_secret_key& sk, slh_dsa_signature& sig, const slh_dsa_opt_randomness* opt_rand, bool deterministic) noexcept;
+  
+  bool verify_slh_dsa_signature(std::string_view message, std::string_view context_string, const slh_dsa_public_key& pk, const slh_dsa_signature& sig) noexcept;
+
 
 }

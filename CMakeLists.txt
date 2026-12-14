@@ -65,8 +65,10 @@ message("Generated with config types: ${CMAKE_CONFIGURATION_TYPES}, and built ty
 enable_testing()
 
 set(OPENSSL_USE_STATIC_LIBS TRUE) # link statically
-find_package(OpenSSL REQUIRED)
-
+find_package(OpenSSL 3.5.7 REQUIRED)
+if(OPENSSL_VERSION VERSION_GREATER_EQUAL 3.6)
+  message(FATAL_ERROR "We need specifically OpenSSL 3.5 LTS (3.5.7+), found ${OPENSSL_VERSION}")
+endif()
 
 if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15)

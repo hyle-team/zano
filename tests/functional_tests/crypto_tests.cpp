@@ -20,6 +20,7 @@
 #include "crypto/range_proofs.h"
 #include "../core_tests/random_helper.h"
 #include "crypto_torsion_elements.h"
+#include "crypto_tests_slh_dsa_vectors.h"
 #include "crypto/eth_signature.h"
 #include "crypto/pq.h"
 #include "crypto/sha512.h"
@@ -2238,6 +2239,33 @@ TEST(crypto, slh_dsa_basics)
   ASSERT_EQ(epee::string_tools::pod_to_hex(sk2), epee::string_tools::pod_to_hex(sk));
   ASSERT_EQ(epee::string_tools::pod_to_hex(pk2), epee::string_tools::pod_to_hex(pk));
 
+  slh_dsa_secret_key nist_sk{};
+  slh_dsa_public_key nist_pk{};
+  slh_dsa_signature nist_sig{};
+  for(const auto& v : slh_dsa_siggen_vectors)
+  {
+    std::string context, message;
+    ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(v.sk, nist_sk));
+    ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(v.pk, nist_pk));
+    ASSERT_TRUE(epee::string_tools::parse_hexstr_to_binbuff(std::string(v.context), context));
+    ASSERT_TRUE(epee::string_tools::parse_hexstr_to_binbuff(std::string(v.message), message));
+
+    slh_dsa_opt_randomness opt_rand{};
+    const bool deterministic = *v.opt_rand == '\0';
+    if (!deterministic)
+    {
+      ASSERT_TRUE(epee::string_tools::parse_tpod_from_hex_string(v.opt_rand, opt_rand));
+    }
+
+    ASSERT_TRUE(generate_slh_dsa_signature(message, context, nist_sk, nist_sig, deterministic ? nullptr : &opt_rand, deterministic));
+    ASSERT_EQ(epee::string_tools::pod_to_hex(cn_fast_hash(nist_sig.data, sizeof nist_sig.data)), v.sig_hash); // vectors keep only cn_fast_hash(expected signature)
+    ASSERT_TRUE(verify_slh_dsa_signature(message, context, nist_pk, nist_sig));
+
+    const std::string other_context = context.empty() ? std::string("x") : context.substr(0, context.size() - 1);
+    ASSERT_FALSE(verify_slh_dsa_signature(message, other_context, nist_pk, nist_sig));
+    ASSERT_FALSE(verify_slh_dsa_signature(message + "x", context, nist_pk, nist_sig));
+  }
+
   {
     random_state_test_restorer rstr;
     random_state_test_restorer::reset_random(0);
@@ -2287,6 +2315,30 @@ TEST(crypto, slh_dsa_basics)
   bad_prf_sk.data[16] ^= 1;
   ASSERT_TRUE(generate_slh_dsa_signature(m, bad_prf_sk, sig2));
   ASSERT_TRUE(verify_slh_dsa_signature(m, pk, sig2));
+
+  // the hash-based API is pure SLH-DSA with exactly this context: 31 chars + the trailing NUL
+  const std::string_view m_bytes(reinterpret_cast<const char*>(&m), sizeof m);
+#define CRYPTO_HDS_PQ_SLH_DSA_SHAKE128S "ZANO_HDS_PQ_SLH_DSA_SHAKE_128S_" // 32 bytes to be used, including the trailing '\0'
+  const std::string_view zano_context(CRYPTO_HDS_PQ_SLH_DSA_SHAKE128S, 32);
+  ASSERT_TRUE(verify_slh_dsa_signature(m_bytes, zano_context, pk, sig));
+  ASSERT_FALSE(verify_slh_dsa_signature(m_bytes, zano_context.substr(0, 31), pk, sig));
+  ASSERT_FALSE(verify_slh_dsa_signature(m_bytes, std::string_view{}, pk, sig));
+
+  ASSERT_TRUE(generate_slh_dsa_signature(m, sk, sig2));
+  ASSERT_TRUE(memcmp(sig.data, sig2.data, sizeof sig.data) != 0); // randomized by default
+
+  ASSERT_TRUE(generate_slh_dsa_signature(std::string_view{}, std::string_view{}, sk, sig, nullptr, true));
+  ASSERT_TRUE(generate_slh_dsa_signature(std::string_view{}, std::string_view{}, sk, sig2, nullptr, true));
+  ASSERT_TRUE(memcmp(sig.data, sig2.data, sizeof sig.data) == 0);
+  ASSERT_TRUE(verify_slh_dsa_signature(std::string_view{}, std::string_view{}, pk, sig));
+  ASSERT_FALSE(verify_slh_dsa_signature(std::string_view{}, zano_context, pk, sig));
+
+  slh_dsa_opt_randomness opt_rand{};
+  ASSERT_FALSE(generate_slh_dsa_signature(m_bytes, zano_context, sk, sig2, &opt_rand, true));
+
+  const std::string context_256(256, 'x');
+  ASSERT_FALSE(generate_slh_dsa_signature(m_bytes, context_256, sk, sig2, nullptr, false));
+  ASSERT_FALSE(verify_slh_dsa_signature(m_bytes, context_256, pk, sig));
 
   return true;
 }

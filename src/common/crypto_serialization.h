@@ -23,6 +23,7 @@
 #include "crypto/one_out_of_many_proofs.h"
 #include "crypto/eth_signature.h"
 #include "crypto/eddsa_signature.h"
+#include "crypto/pq.h"
 #include "boost_serialization_maps.h"
 #include "serialization/keyvalue_enable_POD_serialize_as_string.h"
 //
@@ -275,6 +276,10 @@ BLOB_SERIALIZER(crypto::eth_public_key);
 BLOB_SERIALIZER(crypto::eth_signature);
 BLOB_SERIALIZER(crypto::eddsa_public_key);
 BLOB_SERIALIZER(crypto::eddsa_signature);
+BLOB_SERIALIZER(crypto::slh_dsa_seed);
+BLOB_SERIALIZER(crypto::slh_dsa_secret_key);
+BLOB_SERIALIZER(crypto::slh_dsa_public_key);
+BLOB_SERIALIZER(crypto::slh_dsa_signature);
 
 VARIANT_TAG(debug_archive, crypto::hash, "hash");
 VARIANT_TAG(debug_archive, crypto::public_key, "public_key");
@@ -294,6 +299,8 @@ KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::scalar_t);
 KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::hash);
 KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::eth_public_key);
 KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::eth_signature);
+KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::slh_dsa_public_key);
+KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::slh_dsa_signature);
 
 //
 // Boost serialization
