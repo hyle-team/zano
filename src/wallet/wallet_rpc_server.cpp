@@ -117,8 +117,9 @@ namespace tools
     , m_allow_legacy_decrypt(false)
   {}
   //------------------------------------------------------------------------------------------------------------------------------
-  wallet_rpc_server::wallet_rpc_server(i_wallet_provider* provider_ptr):
+  wallet_rpc_server::wallet_rpc_server(i_wallet_provider* provider_ptr, i_multiwallet_provider* multiwallet_provider_ptr):
     m_pwallet_provider(provider_ptr)
+    , m_multiwallet_provider(multiwallet_provider_ptr)
     , m_do_mint(false)
     , m_deaf(false)
     , m_last_wallet_store_height(0)
@@ -1755,6 +1756,12 @@ namespace tools
   //------------------------------------------------------------------------------------------------------------------------------
   bool wallet_rpc_server::on_mw_get_wallets(const wallet_public::COMMAND_MW_GET_WALLETS::request& req, wallet_public::COMMAND_MW_GET_WALLETS::response& res, epee::json_rpc::error& er, connection_context& cntx)
   {
+    if(m_multiwallet_provider)
+    {
+      m_multiwallet_provider->get_wallets(res.wallets);
+      return true;
+    }
+
     WALLET_RPC_BEGIN_TRY_ENTRY();
     std::shared_ptr<i_wallet2_callback> pcallback = w.get_wallet()->get_callback();
     if (!pcallback)
@@ -1770,6 +1777,13 @@ namespace tools
   //------------------------------------------------------------------------------------------------------------------------------
   bool wallet_rpc_server::on_mw_select_wallet(const wallet_public::COMMAND_MW_SELECT_WALLET::request& req, wallet_public::COMMAND_MW_SELECT_WALLET::response& res, epee::json_rpc::error& er, connection_context& cntx)
   {
+    if(m_multiwallet_provider)
+    {
+      m_multiwallet_provider->select_wallet(req.wallet_id);
+      res.status = API_RETURN_CODE_OK;
+      return true;
+    }
+
     WALLET_RPC_BEGIN_TRY_ENTRY();
     std::shared_ptr<i_wallet2_callback> pcallback = w.get_wallet()->get_callback();
     if (!pcallback)
