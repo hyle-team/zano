@@ -105,6 +105,8 @@ bool gbt_pool_invalid_txs_asset_overemit::c1(currency::core& c, size_t ev_index,
 
   std::vector<crypto::hash> bad_tx_hashes;
   bad_tx_hashes.reserve(N_EMITS);
+  std::vector<currency::transaction> bad_txs; // the black list is keyed by the raw tx hash, so the txs themselves are needed
+  bad_txs.reserve(N_EMITS);
 
   c.get_tx_pool().unsecure_disable_tx_validation_on_addition(true);
   for (size_t i = 0; i < N_EMITS; ++i)
@@ -121,6 +123,7 @@ bool gbt_pool_invalid_txs_asset_overemit::c1(currency::core& c, size_t ev_index,
       return false;
     }
     bad_tx_hashes.push_back(get_transaction_hash(emit_tx));
+    bad_txs.push_back(emit_tx);
   }
   c.get_tx_pool().unsecure_disable_tx_validation_on_addition(false);
 
@@ -170,8 +173,8 @@ bool gbt_pool_invalid_txs_asset_overemit::c1(currency::core& c, size_t ev_index,
   const uint64_t h_after = c.get_current_blockchain_size();
 
   size_t blacklisted_now = 0;
-  for (const auto& h : bad_tx_hashes)
-    if (c.get_tx_pool().is_tx_blacklisted(h)) ++blacklisted_now;
+  for (const auto& bad_tx : bad_txs)
+    if (c.get_tx_pool().is_tx_raw_id_blacklisted(bad_tx)) ++blacklisted_now;
 
   LOG_PRINT_MAGENTA("try_mint_pos=" << (mint_res ? "OK" : "FAIL")
     << ", height " << h_before << " -> " << h_after
@@ -180,6 +183,15 @@ bool gbt_pool_invalid_txs_asset_overemit::c1(currency::core& c, size_t ev_index,
 
 
   CHECK_AND_ASSERT_MES(blacklisted_now == 4, false, "missmatch number of transactions");
+
+  // a blacklisted tx leaves the pool at once: only the emit tx that fits the headroom is still there
+  for (const auto& bad_tx : bad_txs)
+  {
+    const bool blacklisted = c.get_tx_pool().is_tx_raw_id_blacklisted(bad_tx);
+    const bool in_pool = c.get_tx_pool().have_tx(get_transaction_hash(bad_tx));
+    CHECK_AND_ASSERT_MES(blacklisted != in_pool, false, "emit tx " << get_transaction_hash(bad_tx) << ": blacklisted: " << blacklisted << ", in the pool: " << in_pool);
+  }
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == N_EMITS - blacklisted_now, false, "unexpected number of txs in the pool after the failed mint: " << c.get_pool_transactions_count());
 
   bool mint_res2 = alice_wlt->try_mint_pos();
   CHECK_AND_ASSERT_MES(mint_res2, false, "unexpected fail of try_mint_pos");
@@ -210,12 +222,14 @@ bool gbt_pool_invalid_txs_asset_overemit::c1(currency::core& c, size_t ev_index,
   }
   CHECK_AND_ASSERT_MES(c.get_tx_pool().have_tx(get_transaction_hash(res_tx_1)), false, "unable to find tx in pool");
   CHECK_AND_ASSERT_MES(c.get_tx_pool().have_tx(get_transaction_hash(res_tx_2)), false, "unable to find tx in pool");
-  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 6, false, "unexpected number of txs in the pool before the test: " << c.get_pool_transactions_count());
+  // the four blacklisted emit txs are not in the pool, the fifth one is in the blockchain
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 2, false, "unexpected number of txs in the pool after two transfers: " << c.get_pool_transactions_count());
 
   r = mine_next_pow_blocks_in_playtime(miner_wlt->get_account().get_public_address(), c, 1);
-  CHECK_AND_ASSERT_MES(!c.get_tx_pool().have_tx(get_transaction_hash(res_tx_1)), false, "unable to find tx in pool");
-  CHECK_AND_ASSERT_MES(!c.get_tx_pool().have_tx(get_transaction_hash(res_tx_2)), false, "unable to find tx in pool");
-  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 4, false, "unexpected number of txs in the pool before the test: " << c.get_pool_transactions_count());
+  CHECK_AND_ASSERT_MES(r, false, "mine_next_pow_blocks_in_playtime failed");
+  CHECK_AND_ASSERT_MES(!c.get_tx_pool().have_tx(get_transaction_hash(res_tx_1)), false, "res_tx_1 is still in the pool");
+  CHECK_AND_ASSERT_MES(!c.get_tx_pool().have_tx(get_transaction_hash(res_tx_2)), false, "res_tx_2 is still in the pool");
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions_count() == 0, false, "unexpected number of txs in the pool after the block: " << c.get_pool_transactions_count());
 
 
   return true;

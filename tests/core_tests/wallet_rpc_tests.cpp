@@ -3,6 +3,8 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <algorithm>
+#include <cmath>
 #include <numeric>
 #include <set>
 #include <utility>
@@ -336,6 +338,37 @@ bool wallet_rpc_transfer::c1(currency::core& c, size_t ev_index, const std::vect
   //CHECK_AND_ASSERT_MES(currency::count_type_in_variant_container<tx_receiver>(pche->tx.extra) == 0, false, "tx_receiver: incorrect count of items");
   //CHECK_AND_ASSERT_MES(currency::count_type_in_variant_container<tx_payer>(pche->tx.extra) == 1, false, "tx_payer: incorrect count of items");*/
 
+  // spend one mature block reward selected explicitly by its wallet output ID
+  req.destinations.front().amount = MK_TEST_COINS(1) / 2;
+  miner_wlt->enumerate_transfers([&](uint64_t id, const tools::transfer_details& out)
+    {
+      if (out.amount() != CURRENCY_BLOCK_REWARD || !miner_wlt->is_transfer_ready_to_go(out, req.mixin))
+        return true;
+      req.out_ids_to_spend.push_back(id);
+      return false;
+    });
+  CHECK_AND_ASSERT_MES(!req.out_ids_to_spend.empty(), false, "No spendable block reward in the test wallet");
+
+  res = {};
+  r = miner_wlt_rpc.on_transfer(req, res, je, ctx);
+  CHECK_AND_ASSERT_MES(r, false, "Restricted transfer failed: " << je.message);
+  CHECK_AND_ASSERT_MES(res.used_out_ids == req.out_ids_to_spend, false, "Restricted transfer spent an unexpected output");
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+
+  // the only allowed output is now spent the transfer must fail without using another output
+  res = {};
+  je = {};
+  r = miner_wlt_rpc.on_transfer(req, res, je, ctx);
+  CHECK_AND_ASSERT_MES(!r, false, "Transfer unexpectedly succeeded with a spent output");
+  CHECK_AND_ASSERT_EQ(je.code, WALLET_RPC_ERROR_CODE_NOT_ENOUGH_MONEY);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+
+  req.out_ids_to_spend.clear();
+  res = {};
+  je = {};
+  r = miner_wlt_rpc.on_transfer(req, res, je, ctx);
+  CHECK_AND_ASSERT_MES(r, false, "Unrestricted transfer after the failed request: " << je.message);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
 
   return true;
 }
@@ -1944,9 +1977,9 @@ bool wallet_rpc_hardfork_verification::generate(std::vector<test_event_entry>& e
 
 bool wallet_rpc_hardfork_verification::c1(currency::core& c, size_t, const std::vector<test_event_entry>& events)
 {
-  // The test idea: verify that wallet and core hardfork versions must match, 
-  // if wallet is on a different hardfork than the daemon, refresh should fail. 
-  // when both sides switch to the same hardfork again, refresh must succeed.
+  // The test idea: the wallet takes the daemon's hardfork schedule whatever its own one is, so a schedule
+  // difference is not an incompatibility any more. The only incompatibility is a daemon on a hardfork above
+  // the wallet's last_supported_hardfork_id: then refresh must fail and the wallet must keep its own schedule.
 
   std::shared_ptr<debug_wallet2> miner_wlt = init_playtime_test_wallet_t<debug_wallet2>(events, c, MINER_ACC_IDX);
 
@@ -1957,15 +1990,16 @@ bool wallet_rpc_hardfork_verification::c1(currency::core& c, size_t, const std::
   bool hf_mismatch_err = false;
 
   miner_wlt->get_debug_events_dispatcher()
-    .SUBSCIRBE_DEBUG_EVENT<wde_error_type>([&](const wde_error_type& e)
+    .SUBSCIRBE_EVENT<wde_error_type>([&](const wde_error_type& e)
     {
       if (e == wde_pulling_hardforks_missmatch)
         hf_mismatch_err = true;
     });
 
   miner_wlt->refresh(blocks_added, received_money, stop);
+  CHECK_AND_ASSERT_MES(!hf_mismatch_err, false, "initial refresh must succeed");
 
-  // 1) wallet->HF6, core->HF5 => error
+  // 1) wallet has its own schedule (HF6 at height 1), core is on HF5 => refresh succeeds, wallet takes the core's schedule
   {
     auto cfg = c.get_blockchain_storage().get_core_runtime_config();
     cfg.hard_forks.set_hardfork_height(6, 1);
@@ -1977,12 +2011,13 @@ bool wallet_rpc_hardfork_verification::c1(currency::core& c, size_t, const std::
 
     miner_wlt->refresh(blocks_added, received_money, stop);
 
-    CHECK_AND_ASSERT_MES(hf_mismatch_err, false, "wallet->hf6 vs core->hf5 must fail");
+    CHECK_AND_ASSERT_MES(!hf_mismatch_err, false, "wallet->hf6 vs core->hf5: refresh must succeed");
+    CHECK_AND_ASSERT_MES(miner_wlt->get_core_runtime_config().hard_forks == c.get_blockchain_storage().get_core_runtime_config().hard_forks, false,
+      "wallet->hf6 vs core->hf5: wallet must take the core's schedule");
   }
 
-  // wallet->HF5 and core->HF6 -> error
+  // 2) core moves to HF6, wallet still has the HF5 schedule => refresh succeeds, wallet follows the core to HF6
   {
-    miner_wlt->set_core_runtime_config(c.get_blockchain_storage().get_core_runtime_config());
     auto cfg = c.get_blockchain_storage().get_core_runtime_config();
     cfg.hard_forks.set_hardfork_height(6, 1);
     c.get_blockchain_storage().set_core_runtime_config(cfg);
@@ -1993,15 +2028,17 @@ bool wallet_rpc_hardfork_verification::c1(currency::core& c, size_t, const std::
 
     miner_wlt->refresh(blocks_added, received_money, stop);
 
-    CHECK_AND_ASSERT_MES(hf_mismatch_err, false, "wallet->hf5 vs core->hf6 must fail");
+    CHECK_AND_ASSERT_MES(!hf_mismatch_err, false, "wallet->hf5 vs core->hf6: refresh must succeed");
+    CHECK_AND_ASSERT_MES(miner_wlt->get_core_runtime_config().hard_forks.get_height_the_hardfork_active_after(6) == 1, false,
+      "wallet->hf5 vs core->hf6: wallet must take the core's HF6 height");
   }
 
-  // both HF6 -> success
+  // 3) core is on HF6, wallet supports only up to HF5 => refresh fails, wallet keeps its own schedule
   {
     auto cfg = c.get_blockchain_storage().get_core_runtime_config();
-    cfg.hard_forks.set_hardfork_height(6, 1);
+    cfg.hard_forks.set_hardfork_height(6, CURRENCY_MAX_BLOCK_NUMBER);
+    cfg.hard_forks.last_supported_hardfork_id = 5;
     miner_wlt->set_core_runtime_config(cfg);
-    c.get_blockchain_storage().set_core_runtime_config(cfg);
 
     hf_mismatch_err = false;
     blocks_added = 0;
@@ -2009,7 +2046,26 @@ bool wallet_rpc_hardfork_verification::c1(currency::core& c, size_t, const std::
 
     miner_wlt->refresh(blocks_added, received_money, stop);
 
-    CHECK_AND_ASSERT_MES(!hf_mismatch_err, false, "refresh must succeed when both on the same HF");
+    CHECK_AND_ASSERT_MES(hf_mismatch_err, false, "core->hf6 vs wallet supporting up to hf5 must fail");
+    CHECK_AND_ASSERT_MES(miner_wlt->get_core_runtime_config().hard_forks.get_height_the_hardfork_active_after(6) == CURRENCY_MAX_BLOCK_NUMBER, false,
+      "wallet must not take the schedule of a daemon it refuses");
+  }
+
+  // 4) the same wallet now supports up to HF6 (the boundary) => refresh succeeds, wallet takes the core's schedule
+  {
+    auto cfg = miner_wlt->get_core_runtime_config();
+    cfg.hard_forks.last_supported_hardfork_id = 6;
+    miner_wlt->set_core_runtime_config(cfg);
+
+    hf_mismatch_err = false;
+    blocks_added = 0;
+    received_money = false;
+
+    miner_wlt->refresh(blocks_added, received_money, stop);
+
+    CHECK_AND_ASSERT_MES(!hf_mismatch_err, false, "core->hf6 vs wallet supporting up to hf6: refresh must succeed");
+    CHECK_AND_ASSERT_MES(miner_wlt->get_core_runtime_config().hard_forks == c.get_blockchain_storage().get_core_runtime_config().hard_forks, false,
+      "core->hf6 vs wallet supporting up to hf6: wallet must take the core's schedule");
   }
 
   miner_wlt->callback(std::make_shared<tools::i_wallet2_callback>());
@@ -2114,18 +2170,52 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   crypto::secret_key gw_addr_secret_key{};
   crypto::generate_keys(gw_addr_public_key, gw_addr_secret_key);
 
+  crypto::public_key gw_owner_public_key{};
+  crypto::secret_key gw_owner_secret_key{};
+  crypto::generate_keys(gw_owner_public_key, gw_owner_secret_key);
+
   std::string gw_address = currency::get_account_address_as_str(gw_addr_public_key);
 #define TRANSFER_AMOUNT   COIN / 10
 
   // register gw address
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req = {};
   gw_reg_req.view_pub_key = gw_addr_public_key;
-  gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key = gw_addr_public_key;
+  gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key = gw_owner_public_key;
   gw_reg_req.descriptor_info.meta_info = "sdcscsdc";
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
 
+  const auto torsion_key = crypto::parse_tpod_from_hex_string<crypto::public_key>("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f");
+  {
+    auto invalid_req = gw_reg_req;
+    auto check_rejection = [&](const char* expected_error) -> bool
+    {
+      tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response resp{};
+      CHECK_AND_ASSERT_TRUE(invoke_text_json_for_rpc(alice_wlt_rpc, "register_gateway_address", invalid_req, resp));
+      CHECK_AND_ASSERT_MES(resp.status.find(expected_error) != std::string::npos, false, "Unexpected registration status: " << resp.status);
+      CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+      return true;
+    };
+
+    invalid_req.view_pub_key = crypto::public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway view public key"));
+    invalid_req.view_pub_key = crypto::parse_tpod_from_hex_string<crypto::public_key>("02b056c3eba674f2dcd0e3b7679d1ba29e7745a41b84a0d731cdfd6805539bda");
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway view public key"));
+    invalid_req.view_pub_key = gw_addr_public_key;
+
+    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
+    CHECK_AND_ASSERT_TRUE(check_rejection("Exactly one owner public key must be provided"));
+    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key = torsion_key;
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
+    invalid_req.descriptor_info.opt_owner_eddsa_pub_key = crypto::eddsa_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    invalid_req.descriptor_info.opt_owner_eddsa_pub_key.reset();
+    invalid_req.descriptor_info.opt_owner_ecdsa_pub_key = crypto::eth_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+  }
+
   // register gw address using invalid view key (with a nonzero torsion component)
-  gw_reg_req.view_pub_key = (crypto::point_t(gw_addr_public_key) + crypto::point_t(crypto::parse_tpod_from_hex_string<crypto::public_key>("ecffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff7f"))).to_public_key();
+  gw_reg_req.view_pub_key = (crypto::point_t(gw_addr_public_key) + crypto::point_t(torsion_key)).to_public_key();
   r = invoke_text_json_for_rpc_and_check_status(alice_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
   // tx is created but cannot be confirmed in a block
@@ -2152,6 +2242,37 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   r = mine_next_pow_blocks_in_playtime(m_accounts[MINER_ACC_IDX].get_public_address(), c, 3);
   CHECK_AND_ASSERT_TRUE(r);
 
+  currency::COMMAND_RPC_GATEWAY_GET_ADDRESSES::request gw_get_addresses_req = {};
+  currency::COMMAND_RPC_GATEWAY_GET_ADDRESSES::response gw_get_addresses_resp = {};
+  gw_get_addresses_req.count = 100;
+
+#ifndef TESTNET
+  core_rpc_wrapper.set_ignore_connectivity_status(false);
+  r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_get_addresses", gw_get_addresses_req, gw_get_addresses_resp);
+  core_rpc_wrapper.set_ignore_connectivity_status(true);
+  CHECK_AND_ASSERT_TRUE(r);
+  CHECK_AND_ASSERT_EQ(gw_get_addresses_resp.status, API_RETURN_CODE_BUSY);
+  gw_get_addresses_resp = {};
+#endif
+
+  r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_get_addresses", gw_get_addresses_req, gw_get_addresses_resp);
+  CHECK_AND_ASSERT_TRUE(r);
+  CHECK_AND_ASSERT_EQ(gw_get_addresses_resp.addresses.size(), 1);
+  CHECK_AND_ASSERT_EQ(gw_get_addresses_resp.addresses.front(), gw_reg_resp.address);
+  CHECK_AND_ASSERT_EQ(gw_get_addresses_resp.top_block_height, c.get_top_block_height());
+
+  gw_get_addresses_req.offset = 1;
+  gw_get_addresses_resp = {};
+  r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_get_addresses", gw_get_addresses_req, gw_get_addresses_resp);
+  CHECK_AND_ASSERT_TRUE(r);
+  CHECK_AND_ASSERT_TRUE(gw_get_addresses_resp.addresses.empty());
+
+  ++gw_get_addresses_req.count;
+  gw_get_addresses_resp = {};
+  r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_get_addresses", gw_get_addresses_req, gw_get_addresses_resp);
+  CHECK_AND_ASSERT_TRUE(r);
+  CHECK_AND_ASSERT_EQ(gw_get_addresses_resp.status, API_RETURN_CODE_ARG_OUT_OF_LIMITS);
+
   // request gw address info for that freshly genereated gw address and validate the response
   currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::request gw_get_info_req = {};
   currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::response gw_get_info_resp = {};
@@ -2164,7 +2285,7 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.gateway_view_pub_key, gw_addr_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.meta_info, gw_reg_req.descriptor_info.meta_info);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key.value());
+  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_owner_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.payment_id, "");
 
 
@@ -2205,7 +2326,7 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.gateway_view_pub_key, gw_addr_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.meta_info, gw_reg_req.descriptor_info.meta_info);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key.value());
+  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_owner_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.payment_id, "");
 
   // decrypt the ZC -> GW tx and make sure gateway outputs decode with the correct amount and asset id
@@ -2254,11 +2375,32 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
 
   //TODO: gw_sign_transfer_req.opt_custom_schnorr_signature =
   crypto::generic_schnorr_sig_s sig{};
-  r = crypto::generate_schnorr_sig(gw_create_transfer_resp.tx_hash_to_sign, gw_addr_secret_key, sig);
+  r = crypto::generate_schnorr_sig(gw_create_transfer_resp.tx_hash_to_sign, gw_owner_secret_key, sig);
   CHECK_AND_ASSERT_MES(r, false, "failed to call generate_schnorr_sig");
   gw_sign_transfer_req.opt_custom_schnorr_signature = sig;
   gw_sign_transfer_req.tx_blob = gw_create_transfer_resp.tx_blob;
   gw_sign_transfer_req.tx_id = gw_create_transfer_resp.tx_id;
+  gw_sign_transfer_req.tx_secret_key = gw_create_transfer_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
+
+  if (c.get_blockchain_storage().is_hardfork_active(ZANO_HARDFORK_08))
+  {
+    // HF8+: the signature is covered by the tx proofs witness, so without the right tx secret key the daemon cannot give a valid signed tx back
+    currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request bad_key_req = gw_sign_transfer_req;
+    currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response bad_key_resp = {};
+    bad_key_req.tx_secret_key = currency::null_skey;
+    r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_sign_transfer", bad_key_req, bad_key_resp);
+    CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer (no tx secret key) RPC call failed");
+    CHECK_AND_ASSERT_EQ(bad_key_resp.status, API_RETURN_CODE_BAD_ARG);
+    CHECK_AND_ASSERT_MES(bad_key_resp.signed_tx_blob.empty(), false, "gateway_sign_transfer (no tx secret key) returned a tx");
+
+    bad_key_req.tx_secret_key = currency::keypair::generate().sec;
+    bad_key_resp = {};
+    r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_sign_transfer", bad_key_req, bad_key_resp);
+    CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer (wrong tx secret key) RPC call failed");
+    CHECK_AND_ASSERT_EQ(bad_key_resp.status, API_RETURN_CODE_BAD_ARG);
+    CHECK_AND_ASSERT_MES(bad_key_resp.signed_tx_blob.empty(), false, "gateway_sign_transfer (wrong tx secret key) returned a tx");
+  }
+
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", gw_sign_transfer_req, gw_sign_transfer_resp);
   CHECK_AND_ASSERT_MES(r, false, "failed to call");
 
@@ -2285,7 +2427,7 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.gateway_view_pub_key, gw_addr_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.meta_info, gw_reg_req.descriptor_info.meta_info);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key.value());
+  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_owner_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.payment_id, "");
 
   //payment_id tests + history 
@@ -2512,6 +2654,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   eth_sign_req.opt_ecdsa_signature = eth_sig;
   eth_sign_req.tx_blob = eth_gw_create_resp.tx_blob;
   eth_sign_req.tx_id = eth_gw_create_resp.tx_id;
+  eth_sign_req.tx_secret_key = eth_gw_create_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
 
   crypto::eth_secret_key wrong_eth_owner_sec_key{};
   crypto::eth_public_key wrong_eth_owner_pub_key{};
@@ -2630,6 +2773,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   eddsa_sign_req.opt_eddsa_signature = eddsa_sig;
   eddsa_sign_req.tx_blob = eddsa_gw_create_resp.tx_blob;
   eddsa_sign_req.tx_id = eddsa_gw_create_resp.tx_id;
+  eddsa_sign_req.tx_secret_key = eddsa_gw_create_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
 
   crypto::eddsa_seed wrong_eddsa_seed{};
   CHECK_AND_ASSERT_TRUE(crypto::eddsa_generate_random_seed(wrong_eddsa_seed));
@@ -3189,6 +3333,7 @@ bool wallet_rpc_gateway_service_entries::c1(currency::core& c, size_t ev_index, 
   sign_req.opt_ecdsa_signature = eth_sig;
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
+  sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
 
   currency::transaction tampered_attachment_tx{};
   r = t_unserializable_object_from_blob(tampered_attachment_tx, ct_resp.tx_blob);
@@ -3360,6 +3505,7 @@ bool wallet_rpc_gateway_history_after_outgoing::c1(currency::core& c, size_t /*e
   sign_req.opt_ecdsa_signature = eth_sig;
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
+  sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", sign_req, sign_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer failed");
 
@@ -3503,6 +3649,7 @@ bool wallet_rpc_gateway_reorg_spend::c1(currency::core& c, size_t ev_index, cons
   sign_req.opt_ecdsa_signature = eth_sig;
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
+  sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", sign_req, sign_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer failed");
 
@@ -3766,13 +3913,16 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
   };
 
   // create + sign a gw transfer via rpc, return deserialized tx
-  auto create_gw_transfer = [&](uint64_t amount, const crypto::secret_key& owner_sec, currency::transaction& out_tx) -> bool
+  // gw_nonce is given explicitly: the txs of this test are made for a particular chain (B or C) and are mined directly into its blocks,
+  // while the daemon would pick a nonce from the pool and the current main chain, which may be the other one
+  auto create_gw_transfer = [&](uint64_t amount, const crypto::secret_key& owner_sec, uint64_t gw_nonce, currency::transaction& out_tx) -> bool
   {
     currency::COMMAND_RPC_GATEWAY_CREATE_TRANSFER::request ct_req = {};
     currency::COMMAND_RPC_GATEWAY_CREATE_TRANSFER::response ct_resp = {};
     ct_req.origin_gateway_id = gw_view_pub;
     ct_req.destinations.push_back({ amount, bob_addr_str });
     ct_req.fee = TESTS_DEFAULT_FEE;
+    ct_req.nonce = gw_nonce;
     ct_req.gateway_view_secret_key = gw_view_sec;
     bool ok = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_create_transfer", ct_req, ct_resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_create_transfer failed");
@@ -3786,6 +3936,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
     st_req.opt_custom_schnorr_signature = sig;
     st_req.tx_blob = ct_resp.tx_blob;
     st_req.tx_id = ct_resp.tx_id;
+    st_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
     ok = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", st_req, st_resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_sign_transfer failed");
 
@@ -3793,13 +3944,14 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
   };
 
   // create + sign an owner change via our new rpc API, return deserialized tx
-  auto create_gw_owner_change = [&](const crypto::public_key& new_pub, const crypto::secret_key& current_owner_sec, currency::transaction& out_tx) -> bool
+  auto create_gw_owner_change = [&](const crypto::public_key& new_pub, const crypto::secret_key& current_owner_sec, uint64_t gw_nonce, currency::transaction& out_tx) -> bool
   {
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req = {};
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response oc_resp = {};
     oc_req.address_id = gw_view_pub;
     oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = new_pub;
     oc_req.fee = TESTS_DEFAULT_FEE;
+    oc_req.nonce = gw_nonce;
     bool ok = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_create_owner_change", oc_req, oc_resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_create_owner_change failed");
 
@@ -3817,6 +3969,20 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
     so_req.opt_ownership_custom_schnorr_signature = ownership_sig;
     so_req.tx_blob = oc_resp.tx_blob;
     so_req.tx_id = oc_resp.tx_id;
+    so_req.tx_secret_key = oc_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
+
+    if (c.get_blockchain_storage().is_hardfork_active(ZANO_HARDFORK_08))
+    {
+      // HF8+: the signatures and the ownership proof are covered by the tx proofs witness, the daemon needs the tx secret key to seal the tx again
+      currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request no_key_req = so_req;
+      currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response no_key_resp = {};
+      no_key_req.tx_secret_key = currency::null_skey;
+      const size_t pool_size_before_no_key = c.get_pool_transactions_count();
+      ok = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_submit_owner_change", no_key_req, no_key_resp);
+      CHECK_AND_ASSERT_MES(ok, false, "gateway_submit_owner_change (no tx secret key) RPC call failed");
+      CHECK_AND_ASSERT_EQ(no_key_resp.status, API_RETURN_CODE_BAD_ARG);
+      CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), pool_size_before_no_key);
+    }
 
     crypto::generic_schnorr_sig_s wrong_transfer_sig{};
     ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_transfer, new_owner_sec, wrong_transfer_sig);
@@ -3875,14 +4041,18 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
 
   // at fork point - prepare txs for both chains
 
+  // gw nonces: each chain has its own sequence starting from the fork point
+  // chain C: owner change (1), spend1 (2), spend2 (3); chain B: spend1 (1), spend2 (2)
+  const uint64_t gw_first_nonce = CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER;
+
   // owner change tx (for chain C): changes owner from old_owner to new_owner
   currency::transaction tx_c_owner_change{};
-  r = create_gw_owner_change(new_owner_pub, old_owner_sec, tx_c_owner_change);
+  r = create_gw_owner_change(new_owner_pub, old_owner_sec, gw_first_nonce, tx_c_owner_change);
   CHECK_AND_ASSERT_MES(r, false, "create_gw_owner_change failed");
 
   // spend 7 tx (for chain B): signed by old owner
   currency::transaction tx_b_spend1{};
-  r = create_gw_transfer(MK_TEST_COINS(7), old_owner_sec, tx_b_spend1);
+  r = create_gw_transfer(MK_TEST_COINS(7), old_owner_sec, gw_first_nonce, tx_b_spend1);
   CHECK_AND_ASSERT_MES(r, false, "create_gw_transfer for B spend1 failed");
 
   // B: 2 blocks (spend 7 with old owner + 1 empty)
@@ -3908,7 +4078,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
 
   // C: spend 5 with NEW owner
   currency::transaction tx_c_spend1{};
-  r = create_gw_transfer(MK_TEST_COINS(5), new_owner_sec, tx_c_spend1);
+  r = create_gw_transfer(MK_TEST_COINS(5), new_owner_sec, gw_first_nonce + 1, tx_c_spend1);
   CHECK_AND_ASSERT_MES(r, false, "create_gw_transfer for C spend1 failed");
 
   r = mine_block_with_txs_on_tip({ tx_c_spend1 });
@@ -3933,7 +4103,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
 
   // B: spend 3 with OLD owner
   currency::transaction tx_b_spend2{};
-  r = create_gw_transfer(MK_TEST_COINS(3), old_owner_sec, tx_b_spend2);
+  r = create_gw_transfer(MK_TEST_COINS(3), old_owner_sec, gw_first_nonce + 1, tx_b_spend2);
   CHECK_AND_ASSERT_MES(r, false, "create_gw_transfer for B spend2 failed");
 
   r = mine_block_with_txs_on_tip({ tx_b_spend2 });
@@ -3957,7 +4127,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
 
   // C: spend 8 with NEW owner
   currency::transaction tx_c_spend2{};
-  r = create_gw_transfer(MK_TEST_COINS(8), new_owner_sec, tx_c_spend2);
+  r = create_gw_transfer(MK_TEST_COINS(8), new_owner_sec, gw_first_nonce + 2, tx_c_spend2);
   CHECK_AND_ASSERT_MES(r, false, "create_gw_transfer for C spend2 failed");
 
   r = mine_block_with_txs_on_tip({ tx_c_spend2 });
@@ -4099,6 +4269,31 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
   //
   // update operation
   //
+  {
+    currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req{};
+    oc_req.address_id = gw_view_pub;
+    oc_req.fee = TESTS_DEFAULT_FEE;
+    auto check_rejection = [&](const char* expected_error) -> bool
+    {
+      currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response resp{};
+      CHECK_AND_ASSERT_TRUE(invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_create_owner_change", oc_req, resp));
+      CHECK_AND_ASSERT_EQ(resp.status, API_RETURN_CODE_BAD_ARG);
+      CHECK_AND_ASSERT_EQ(resp.status_error, expected_error);
+      CHECK_AND_ASSERT_TRUE(resp.tx_blob.empty());
+      return true;
+    };
+
+    CHECK_AND_ASSERT_TRUE(check_rejection("Expected exactly one owner key (ecdsa, eddsa, or custom schnorr)"));
+    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = crypto::public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
+    oc_req.new_descriptor_info.opt_owner_eddsa_pub_key = crypto::eddsa_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    oc_req.new_descriptor_info.opt_owner_eddsa_pub_key.reset();
+    oc_req.new_descriptor_info.opt_owner_ecdsa_pub_key = crypto::eth_public_key{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+  }
+
   // gateway_create_owner_change must reject an oversized descriptor before constructing a transaction
   {
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req = {};
@@ -4169,6 +4364,10 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
     currency::gateway_address_ownership_proof gaoop{};
     gaoop.sign = ownership_sig;
     out_tx.proofs.push_back(gaoop);
+
+    // the tx has been changed after the daemon sealed it (extra, signatures, proofs), so it is sealed again (HF8+, does nothing for earlier txs)
+    ok = currency::generate_transacion_proofs_witness(out_tx, oc_resp.tx_secret_key);
+    CHECK_AND_ASSERT_MES(ok, false, "generate_transacion_proofs_witness failed");
     return true;
   };
 
@@ -4376,6 +4575,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
   st_req.opt_custom_schnorr_signature = ct_sig;
   st_req.tx_blob = ct_resp.tx_blob;
   st_req.tx_id   = ct_resp.tx_id;
+  st_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", st_req, st_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer failed");
 
@@ -4437,6 +4637,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
   so_req.opt_ownership_custom_schnorr_signature = oc_ownership_sig;
   so_req.tx_blob = oc_resp.tx_blob;
   so_req.tx_id   = oc_resp.tx_id;
+  so_req.tx_secret_key = oc_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_submit_owner_change", so_req, so_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_submit_owner_change failed");
 
@@ -4557,6 +4758,303 @@ bool wallet_rpc_and_tx_unlock_time::c1(currency::core& c, size_t ev_index, const
 }
 
 //------------------------------------------------------------------------------
+
+namespace
+{
+  struct zc_transfer_decoy_policy_proxy : public tools::i_core_proxy
+  {
+    zc_transfer_decoy_policy_proxy(std::shared_ptr<tools::i_core_proxy> delegate,
+      const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response& candidates, uint64_t seed)
+      : m_delegate(std::move(delegate)), m_candidates(candidates), m_seed(seed)
+    {}
+
+    bool call_COMMAND_RPC_GET_TX_GLOBAL_OUTPUTS_INDEXES(const COMMAND_RPC_GET_TX_GLOBAL_OUTPUTS_INDEXES::request& req, COMMAND_RPC_GET_TX_GLOBAL_OUTPUTS_INDEXES::response& rsp) override
+    {
+      return m_delegate->call_COMMAND_RPC_GET_TX_GLOBAL_OUTPUTS_INDEXES(req, rsp);
+    }
+
+    bool call_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response& rsp) override
+    {
+      ++m_calls;
+      CHECK_AND_ASSERT_EQ(req.look_up_strategy, std::string(LOOK_UP_STRATEGY_REGULAR_TX));
+      CHECK_AND_ASSERT_EQ(req.batches.size(), 1);
+      CHECK_AND_ASSERT_EQ(req.batches.front().input_amount, 0);
+      CHECK_AND_ASSERT_EQ(req.batches.front().heights.size(), CURRENCY_HF4_MANDATORY_DECOY_SET_SIZE + 1);
+      CHECK_AND_ASSERT_MES(req.batches.front().global_offsets.empty(), false, "expected a height-based ZC request");
+      rsp = m_candidates;
+      // reset after RPC so both wallets get the same draws
+      random_state_test_restorer::reset_random(m_seed);
+      return true;
+    }
+
+    std::shared_ptr<tools::i_core_proxy> m_delegate;
+    const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response& m_candidates;
+    uint64_t m_seed;
+    size_t m_calls = 0;
+  };
+}
+
+wallet_rpc_zc_transfer_decoy_policy::wallet_rpc_zc_transfer_decoy_policy()
+{
+  REGISTER_CALLBACK_METHOD(wallet_rpc_zc_transfer_decoy_policy, c1);
+  for (size_t hf = 1; hf <= ZANO_HARDFORK_04_ZARCANUM; ++hf)
+    m_hardforks.set_hardfork_height(hf, 1);
+}
+
+bool wallet_rpc_zc_transfer_decoy_policy::generate(std::vector<test_event_entry>& events) const
+{
+  m_accounts.resize(TOTAL_ACCS_COUNT);
+  const uint64_t ts = test_core_time::get_time();
+  for (const size_t index : {MINER_ACC_IDX, ALICE_ACC_IDX, BOB_ACC_IDX, CAROL_ACC_IDX})
+  {
+    m_accounts[index].generate();
+    m_accounts[index].set_createtime(ts);
+  }
+
+  const auto& miner = m_accounts[MINER_ACC_IDX];
+  MAKE_GENESIS_BLOCK(events, blk_0, miner, ts);
+  DO_CALLBACK(events, "configure_core");
+  set_hard_fork_heights_to_generator(generator);
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner, 2 * CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
+  DO_CALLBACK(events, "c1");
+  return true;
+}
+
+bool wallet_rpc_zc_transfer_decoy_policy::c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
+{
+  constexpr size_t decoy_count = CURRENCY_HF4_MANDATORY_DECOY_SET_SIZE;
+  const auto& miner_address = m_accounts[MINER_ACC_IDX].get_public_address();
+  const auto& recipient = m_accounts[CAROL_ACC_IDX].get_public_address();
+  auto& bcs = c.get_blockchain_storage();
+
+  // fund Alice with a regular payment and Bob with a block reward
+  CHECK_AND_ASSERT_MES(mine_next_pow_block_in_playtime(m_accounts[BOB_ACC_IDX].get_public_address(), c), false, "failed to mine Bob's reward");
+  auto miner_wallet = init_playtime_test_wallet(events, c, MINER_ACC_IDX);
+  miner_wallet->refresh();
+  auto funding = miner_wallet->get_default_construct_tx_param();
+  funding.dsts.emplace_back(COIN, m_accounts[ALICE_ACC_IDX].get_public_address(), native_coin_asset_id);
+  for (size_t i = 0; i < decoy_count; ++i)
+    funding.dsts.emplace_back(COIN, recipient, native_coin_asset_id);
+  transaction funding_tx{};
+  miner_wallet->transfer(funding, funding_tx, false);
+  block funding_block{};
+  CHECK_AND_ASSERT_MES(mine_next_pow_block_in_playtime_with_given_txs(miner_address, c, {funding_tx}, &funding_block), false, "failed to confirm funding");
+  CHECK_AND_ASSERT_MES(mine_next_pow_blocks_in_playtime(miner_address, c, CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 1), false, "failed to mature inputs");
+
+  auto config = bcs.get_core_runtime_config();
+  config.hf4_minimum_mixins = decoy_count;
+  bcs.set_core_runtime_config(config);
+  const auto get_wallet = [&](size_t account)
+  {
+    auto wallet = init_playtime_test_wallet(events, c, account);
+    wallet->refresh();
+    return wallet;
+  };
+
+  const auto collect_owned_indices = [&](size_t account, bool coinbase, std::set<uint64_t>& indices) -> bool
+  {
+    tools::transfer_container transfers;
+    get_wallet(account)->get_transfers(transfers);
+    CHECK_AND_ASSERT_MES(!transfers.empty(), false, "wallet has no test inputs");
+    for (const auto& entry : transfers)
+    {
+      const auto& td = entry.second;
+      CHECK_AND_ASSERT_MES(td.is_zc() && is_coinbase(td.m_ptx_wallet_info->m_tx) == coinbase, false, "unexpected test input category");
+      std::vector<uint64_t> output_indices;
+      CHECK_AND_ASSERT_MES(bcs.get_tx_outputs_gindexs(td.tx_hash(), output_indices) && td.m_internal_output_index < output_indices.size(),
+        false, "failed to resolve the test input index");
+      indices.insert(output_indices[td.m_internal_output_index]);
+    }
+    return true;
+  };
+
+  std::set<uint64_t> alice_indices, bob_indices;
+  CHECK_AND_ASSERT_MES(collect_owned_indices(ALICE_ACC_IDX, false, alice_indices), false, "invalid ordinary inputs");
+  CHECK_AND_ASSERT_MES(collect_owned_indices(BOB_ACC_IDX, true, bob_indices), false, "invalid coinbase inputs");
+
+  COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request candidate_req{};
+  candidate_req.look_up_strategy = LOOK_UP_STRATEGY_REGULAR_TX;
+  candidate_req.height_upper_limit = get_block_height(funding_block);
+  auto& batch = candidate_req.batches.emplace_back();
+  batch.input_amount = 0;
+  const auto hf4_height = config.hard_forks.get_height_the_hardfork_active_after(ZANO_HARDFORK_04_ZARCANUM);
+  for (uint64_t height = hf4_height + 1; height <= candidate_req.height_upper_limit; ++height)
+    batch.heights.push_back(height);
+
+  COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response candidates{};
+  CHECK_AND_ASSERT_MES(m_core_proxy->call_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4(candidate_req, candidates), false, "V4 fixture request failed");
+  CHECK_AND_ASSERT_EQ(candidates.status, std::string(API_RETURN_CODE_OK));
+  CHECK_AND_ASSERT_EQ(candidates.blocks_batches.size(), 1);
+
+  // keep both wallets real outputs out of the replayed pools
+  std::set<uint64_t> coinbase_indices, ordinary_indices;
+  for (auto& block : candidates.blocks_batches.front().blocks)
+  {
+    auto& outs = block.outs;
+    outs.erase(std::remove_if(outs.begin(), outs.end(), [&](const auto& out)
+      { return alice_indices.count(out.global_amount_index) || bob_indices.count(out.global_amount_index); }), outs.end());
+    for (const auto& out : outs)
+    {
+      auto& indices = (out.flags & RANDOM_OUTPUTS_FOR_AMOUNTS_FLAGS_COINBASE) ? coinbase_indices : ordinary_indices;
+      indices.insert(out.global_amount_index);
+    }
+  }
+  CHECK_AND_ASSERT_MES(coinbase_indices.size() >= decoy_count && ordinary_indices.size() >= decoy_count, false, "fixture needs both full candidate pools");
+
+  const auto count_ring = [&](const std::vector<txout_ref_v>& members_absolute,
+    const std::set<uint64_t>& real_indices, size_t& coinbase_decoys) -> bool
+  {
+    CHECK_AND_ASSERT_EQ(members_absolute.size(), decoy_count + 1);
+    std::set<uint64_t> members;
+    size_t owned_members = 0;
+    coinbase_decoys = 0;
+    for (const auto& ref : members_absolute)
+    {
+      const auto* index = boost::get<uint64_t>(&ref);
+      CHECK_AND_ASSERT_MES(index && members.insert(*index).second, false, "invalid or duplicate ring member");
+      if (real_indices.count(*index))
+        ++owned_members;
+      else if (coinbase_indices.count(*index))
+        ++coinbase_decoys;
+      else
+        CHECK_AND_ASSERT_MES(ordinary_indices.count(*index), false, "ring member was not in the fixture");
+    }
+    CHECK_AND_ASSERT_EQ(owned_members, 1);
+    return true;
+  };
+
+  const auto transfer_and_count = [&](size_t account, const std::set<uint64_t>& real_indices,
+    const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response& response, uint64_t seed, size_t& coinbase_decoys) -> bool
+  {
+    auto wallet = get_wallet(account);
+    auto proxy = std::make_shared<zc_transfer_decoy_policy_proxy>(wallet->get_core_proxy(), response, seed);
+    wallet->set_core_proxy(proxy);
+    auto params = wallet->get_default_construct_tx_param();
+    params.dsts.emplace_back(COIN / 4, recipient, native_coin_asset_id);
+    transaction tx{};
+    random_state_test_restorer random_state;
+    wallet->transfer(params, tx, false);
+
+    CHECK_AND_ASSERT_EQ(proxy->m_calls, 1);
+    CHECK_AND_ASSERT_EQ(tx.vin.size(), 1);
+    const auto* input = boost::get<txin_zc_input>(&tx.vin.front());
+    CHECK_AND_ASSERT_MES(input != nullptr, false, "expected a signed ZC input");
+    return count_ring(relative_output_offsets_to_absolute(input->key_offsets), real_indices, coinbase_decoys);
+  };
+
+  auto alice_wallet = get_wallet(ALICE_ACC_IDX);
+  auto bob_wallet = get_wallet(BOB_ACC_IDX);
+  auto alice_proxy = std::make_shared<zc_transfer_decoy_policy_proxy>(alice_wallet->get_core_proxy(), candidates, 0);
+  auto bob_proxy = std::make_shared<zc_transfer_decoy_policy_proxy>(bob_wallet->get_core_proxy(), candidates, 0);
+  alice_wallet->set_core_proxy(alice_proxy);
+  bob_wallet->set_core_proxy(bob_proxy);
+
+  const auto prepare_and_count = [&](tools::wallet2& wallet, zc_transfer_decoy_policy_proxy& proxy,
+    const std::set<uint64_t>& real_indices, uint64_t seed, size_t& coinbase_decoys) -> bool
+  {
+    // rebuild the input cache before each attempt
+    wallet.set_tids_to_be_only_used_in_the_next_transfer({});
+    proxy.m_calls = 0;
+    proxy.m_seed = seed;
+    auto params = wallet.get_default_construct_tx_param();
+    params.dsts.emplace_back(COIN / 4, recipient, native_coin_asset_id);
+    finalize_tx_param ftp{};
+    ftp.tx_version = get_tx_version_and_hardfork_id(wallet.get_top_block_height() + 1, config.hard_forks, ftp.tx_hardfork_id);
+    CHECK_AND_ASSERT_MES(wallet.prepare_transaction(params, ftp), false, "could not prepare ZC transfer");
+    CHECK_AND_ASSERT_EQ(proxy.m_calls, 1);
+    CHECK_AND_ASSERT_EQ(ftp.sources.size(), 1);
+    const auto& source = ftp.sources.front();
+    CHECK_AND_ASSERT_MES(source.is_zc() && source.real_output < source.outputs.size(), false, "expected a prepared ZC source");
+    const auto* real = boost::get<uint64_t>(&source.outputs[source.real_output].out_reference);
+    CHECK_AND_ASSERT_MES(real && real_indices.count(*real), false, "unexpected real output in prepared source");
+    std::vector<txout_ref_v> members_absolute;
+    members_absolute.reserve(source.outputs.size());
+    for (const auto& output : source.outputs)
+      members_absolute.push_back(output.out_reference);
+    return count_ring(members_absolute, real_indices, coinbase_decoys);
+  };
+
+  constexpr size_t samples = 1024;
+  constexpr size_t total_decoys = samples * decoy_count;
+  size_t normal_coinbase_total = 0, reward_coinbase_total = 0;
+  std::vector<size_t> normal_rings_by_coinbase(decoy_count + 2), reward_rings_by_coinbase(decoy_count + 2);
+  size_t normal_coinbase_first = 0, reward_coinbase_first = 0;
+  size_t coinbase_decoys = 0;
+  {
+    // The full ring dump is logged at level 1.
+    log_level_scope_changer sampling_log_level(LOG_LEVEL_0);
+    random_state_test_restorer random_state;
+    // prepare the rings without signing each sample
+    for (uint64_t seed = 0; seed < samples; ++seed)
+    {
+      CHECK_AND_ASSERT_MES(prepare_and_count(*alice_wallet, *alice_proxy, alice_indices, seed, coinbase_decoys),
+        false, "ordinary transfer preparation failed for seed " << seed);
+      normal_coinbase_total += coinbase_decoys;
+      ++normal_rings_by_coinbase[coinbase_decoys];
+      if (seed == 0)
+        normal_coinbase_first = coinbase_decoys;
+
+      CHECK_AND_ASSERT_MES(prepare_and_count(*bob_wallet, *bob_proxy, bob_indices, seed, coinbase_decoys),
+        false, "reward-funded transfer preparation failed for seed " << seed);
+      reward_coinbase_total += coinbase_decoys;
+      ++reward_rings_by_coinbase[coinbase_decoys + 1]; // includes the real coinbase output
+      if (seed == 0)
+        reward_coinbase_first = coinbase_decoys;
+    }
+  }
+
+  const double p_zero_coinbase = std::pow(0.95, decoy_count);
+  const double p_one_coinbase = decoy_count * 0.05 * std::pow(0.95, decoy_count - 1);
+  const auto check_composition = [&](bool real_is_coinbase, size_t coinbase_total,
+    const std::vector<size_t>& rings_by_visible_coinbase) -> bool
+  {
+    const char* real_class = real_is_coinbase ? "coinbase" : "ordinary";
+    const size_t real_coinbase = real_is_coinbase ? 1 : 0;
+    const size_t ordinary_total = total_decoys - coinbase_total;
+    const double coinbase_pct = 100.0 * coinbase_total / total_decoys;
+    LOG_PRINT_L0("DECOY_TEST_COMPOSITION case=spend_" << real_class << " sample=wallet_preparation real_class=" << real_class << " rings=" << samples
+      << " decoys_per_ring=" << decoy_count << " total_decoys=" << total_decoys
+      << " coinbase_decoys=" << coinbase_total << " ordinary_decoys=" << ordinary_total
+      << " expected_coinbase_pct=5 expected_ordinary_pct=95"
+      << " actual_coinbase_pct=" << coinbase_pct
+      << " actual_ordinary_pct=" << 100.0 * ordinary_total / total_decoys
+      << " available_coinbase=" << coinbase_indices.size() << " available_ordinary=" << ordinary_indices.size()
+      << " ring_size=" << decoy_count + 1 << " rings_by_visible_coinbase=" << rings_by_visible_coinbase);
+    CHECK_AND_ASSERT_MES(std::abs(coinbase_pct - 5.0) <= 1.0, false,
+      real_class << " transfer selected " << coinbase_pct << "% coinbase decoys, expected about 5%");
+    const double zero_share = static_cast<double>(rings_by_visible_coinbase[real_coinbase]) / samples;
+    const double one_share = static_cast<double>(rings_by_visible_coinbase[real_coinbase + 1]) / samples;
+    CHECK_AND_ASSERT_MES(std::abs(zero_share - p_zero_coinbase) <= 0.06, false,
+      real_class << " transfer rings without coinbase decoys: " << zero_share << ", expected about " << p_zero_coinbase);
+    CHECK_AND_ASSERT_MES(std::abs(one_share - p_one_coinbase) <= 0.06, false,
+      real_class << " transfer rings with one coinbase decoy: " << one_share << ", expected about " << p_one_coinbase);
+    return true;
+  };
+  CHECK_AND_ASSERT_MES(check_composition(false, normal_coinbase_total, normal_rings_by_coinbase), false, "ordinary transfer distribution failed");
+  CHECK_AND_ASSERT_MES(check_composition(true, reward_coinbase_total, reward_rings_by_coinbase), false, "reward-funded transfer distribution failed");
+
+  // also check one signed transfer from each wallet
+  CHECK_AND_ASSERT_MES(transfer_and_count(ALICE_ACC_IDX, alice_indices, candidates, 0, coinbase_decoys), false, "signed ordinary transfer failed");
+  CHECK_AND_ASSERT_EQ(coinbase_decoys, normal_coinbase_first);
+  CHECK_AND_ASSERT_MES(transfer_and_count(BOB_ACC_IDX, bob_indices, candidates, 0, coinbase_decoys), false, "signed reward-funded transfer failed");
+  CHECK_AND_ASSERT_EQ(coinbase_decoys, reward_coinbase_first);
+
+  // With no ordinary candidates the reward-funded transfer must fill the ring from the coinbase pool.
+  for (auto& block : candidates.blocks_batches.front().blocks)
+  {
+    auto& outs = block.outs;
+    outs.erase(std::remove_if(outs.begin(), outs.end(), [&](const auto& out)
+      { return ordinary_indices.count(out.global_amount_index); }), outs.end());
+  }
+  CHECK_AND_ASSERT_MES(transfer_and_count(BOB_ACC_IDX, bob_indices, candidates, 0, coinbase_decoys), false, "coinbase fallback failed");
+  LOG_PRINT_L3("DECOY_TEST_STATS test=wallet_rpc_zc_transfer_decoy_policy case=reward-funded-fallback"
+    << " available_coinbase=" << coinbase_indices.size() << " available_ordinary=0"
+    << " selected_coinbase_decoys=" << coinbase_decoys << " selected_ordinary_decoys=" << decoy_count - coinbase_decoys
+    << " ring_size=" << decoy_count + 1);
+  CHECK_AND_ASSERT_EQ(coinbase_decoys, decoy_count);
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+  return true;
+}
 
 wallet_rpc_sweep_below::wallet_rpc_sweep_below()
 {
@@ -5912,8 +6410,12 @@ bool wallet_rpc_get_outputs_and_utxo_stats::c1(currency::core& c, size_t ev_inde
   {
     MK_TEST_COINS(3), MK_TEST_COINS(7), MK_TEST_COINS(25), MK_TEST_COINS(90), MK_TEST_COINS(300)
   };
+  // all the amounts go in a single tx: a tx with one destination and no change gets that destination split in two outputs by the wallet
+  // (to satisfy CURRENCY_TX_MIN_ALLOWED_OUTS), which happens whenever the miner has a UTXO of exactly amount + fee, and Alice would get an extra UTXO
+  std::vector<currency::tx_destination_entry> alice_native_dsts;
   for (uint64_t a : alice_native_amounts)
-    miner_wlt->transfer(a, alice_wlt->get_account().get_public_address(), currency::native_coin_asset_id);
+    alice_native_dsts.emplace_back(a, alice_wlt->get_account().get_public_address());
+  miner_wlt->transfer(alice_native_dsts, 0 /* fake outs count */, 0, TESTS_DEFAULT_FEE, empty_extra, empty_attachment);
 
   // seed Alice with two custom asset UTXOs of different magnitude so we exercise asset filtering as well
   const uint64_t alice_asset_small = 5ull * 1000000ull;

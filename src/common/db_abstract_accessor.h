@@ -132,6 +132,18 @@ namespace tools
       }
       bool begin_transaction(bool readonly = false)
       {
+        if(!readonly)
+        {
+          bool has_write_tx = false;
+          {
+            CRITICAL_REGION_LOCAL(m_transactions_stack_lock);
+            has_write_tx = has_writer_tx_in_stack(m_transactions_stack[std::this_thread::get_id()]);
+          }
+          CHECK_AND_ASSERT_THROW_MES(has_write_tx || !m_rwlock.is_locked_shared_by_this_thread(),
+                                     "write transaction is started while the read lock is held, it may deadlock with another writer");
+        }
+
+
         bool r = m_backend->begin_transaction(readonly);
         CRITICAL_REGION_LOCAL(m_transactions_stack_lock);
         std::vector<bool>& this_thread_tx_stack = m_transactions_stack[std::this_thread::get_id()];
@@ -561,6 +573,7 @@ namespace tools
       }
       virtual bool on_write_transaction_abort()
       {
+        size_cache_valid = false;
         m_isolation.reset_isolation_mode();
         return true;
       }
@@ -631,10 +644,13 @@ namespace tools
       // callback format: bool cb(uint64_t index, const key_t& key, const value_t& value)
       // cb should return true to continue, false -- to stop enumeration 
       template<class t_cb>
-      void enumerate_items(t_cb cb)const 
+      bool enumerate_items(t_cb cb, const t_key* start = nullptr)const 
       {
+        size_t start_size = 0;
+        const char* start_data = start ? key_to_ptr(*start, start_size) : nullptr;
+
         items_accessor_cb<t_cb, t_key, t_value, access_strategy_selector<is_t_access_strategy> > local_enum_handler(cb);
-        bdb.get_backend()->enumerate(m_h, &local_enum_handler);
+        return bdb.get_backend()->enumerate(m_h, &local_enum_handler, start_data, start_size);
       }
 
       template<class t_cb>

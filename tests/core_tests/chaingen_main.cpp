@@ -227,6 +227,8 @@ bool generate_and_play(const char* const genclass_name, size_t hardfork_id = SIZ
     }
     g.get_hardforks().clear();
     g.get_hardforks().set_hardfork_height(hardfork_id, 1 /* <- height_the_hardfork_is_active_after */);
+    if(g.get_hardforks().last_supported_hardfork_id < hardfork_id)
+      g.get_hardforks().last_supported_hardfork_id = hardfork_id;
   }
   hfd_local = g.get_hardforks(); // save a copy for the safety checking at the end
 
@@ -597,8 +599,20 @@ public:
     }
     else
     {
-      m_c.handle_incoming_tx(tx_blob, tvc, m_txs_kept_by_block);
-      bool tx_added = pool_size + 1 == m_c.get_pool_transactions_count();
+      try
+      {
+        m_c.handle_incoming_tx(tx_blob, tvc, m_txs_kept_by_block);
+      }
+      catch (const std::exception& e)
+      {
+        // the core rejects some txs by throwing (e.g. an unverifiable service entry in extra); for the replay that is a plain rejection
+        LOG_PRINT_YELLOW("handle_incoming_tx threw for event #" << m_ev_index << ": " << e.what(), LOG_LEVEL_0);
+        tvc = AUTO_VAL_INIT(tvc);
+        tvc.m_verification_failed = true;
+      }
+      size_t pool_size_after = m_c.get_pool_transactions_count();
+      // a tx that replaces a pooled one (the same gw nonce, higher fee) is added while the pool size stays the same
+      bool tx_added = pool_size + 1 == pool_size_after || (tvc.m_added_to_pool && pool_size == pool_size_after);
       bool r = check_tx_verification_context(tvc, tx_added, m_ev_index, tx, m_validator);
       LOCAL_ASSERT(r);
       CHECK_AND_NO_ASSERT_MES(r, false, "tx verification context check failed");
@@ -963,11 +977,9 @@ static bool run_one_test_job(const std::string& test_name, const std::function<b
   if (!ok)
   {
     failed_tests.insert(test_name);
-    LOCAL_ASSERT(false);
-
-    const uint32_t procs = command_line::get_arg(g_vm, chaingen_args::arg_processes);
-    if (procs > 1 && wid >= 0 && g_shm_state)
+    if (publish_status)
       g_shm_state->record_fail(static_cast<uint32_t>(wid), test_name.c_str());
+    LOCAL_ASSERT(false);
 
     if (stop_on_first_fail)
       skip_all_till_the_end = true;
@@ -996,9 +1008,6 @@ static bool run_registered_tests(bool& stop_on_first_fail, bool& skip_all_till_t
     }
     return all_ok;
   }
-
-  if (!g_shm_state)
-    return all_ok;
 
   while (!skip_all_till_the_end)
   {
@@ -1123,7 +1132,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gen_alias_same_alias_in_tx_pool, "3-*");   
     GENERATE_AND_PLAY_HF(gen_alias_switch_and_tx_pool, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_update_after_addr_changed, "3-*");
-    GENERATE_AND_PLAY_HF(gen_alias_blocking_reg_by_invalid_tx, "3-*");
+    GENERATE_AND_PLAY_HF(gen_alias_blocking_reg_by_invalid_tx, "3-7"); // HF8+: such a tx is rejected by the tx pool
     GENERATE_AND_PLAY_HF(gen_alias_blocking_update_by_invalid_tx, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_reg_with_locked_money, "*");
     GENERATE_AND_PLAY_HF(gen_alias_too_small_reward, "3-*");
@@ -1136,6 +1145,11 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(gen_alias_default_alias, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_default_alias_last_alias_reorg, "3-*");
     GENERATE_AND_PLAY_HF(gen_alias_default_alias_info_update, "3-*");
+    GENERATE_AND_PLAY_HF(gen_alias_update_replay, "8-*");
+    GENERATE_AND_PLAY_HF(gen_alias_invalid_operation_proof, "8-*");
+    GENERATE_AND_PLAY(gen_alias_hf8_signature_switch);
+    GENERATE_AND_PLAY_HF(gen_alias_hf8_entry_restrictions, "8-*");
+    GENERATE_AND_PLAY_HF(gen_alias_and_checkpoints, "7-*");
 
     GENERATE_AND_PLAY(gen_wallet_basic_transfer);
     GENERATE_AND_PLAY(gen_wallet_refreshing_on_chain_switch);
@@ -1161,7 +1175,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY(gen_wallet_fake_outputs_randomness);
     GENERATE_AND_PLAY(gen_wallet_fake_outputs_not_enough);
     GENERATE_AND_PLAY(gen_wallet_offers_basic);
-    GENERATE_AND_PLAY(gen_wallet_offers_size_limit);
+    GENERATE_AND_PLAY(gen_wallet_offers_size_limit); // pre-HF6 only (default hardfork heights), don't run it on HF6+: its biggest tx is over the tx pool limit there, see get_tx_pool_max_tx_blob_size()
     GENERATE_AND_PLAY(gen_wallet_dust_to_account);
     GENERATE_AND_PLAY(gen_wallet_selecting_pos_entries);
     GENERATE_AND_PLAY(gen_wallet_spending_coinstake_after_minting);
@@ -1180,25 +1194,26 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY(wallet_rpc_transfer);
     GENERATE_AND_PLAY(wallet_rpc_alias_tests);
     GENERATE_AND_PLAY_HF(wallet_rpc_exchange_suite, "3-*");
-    GENERATE_AND_PLAY_HF(wallet_true_rpc_pos_mining, "4-*");
+    //GENERATE_AND_PLAY_HF(wallet_true_rpc_pos_mining, "4-*"); //test were created when faced problem with --rpc-ignore-offline, now probably not needed as it duplicating existing code
     GENERATE_AND_PLAY_HF(wallet_rpc_cold_signing, "3,5-*");
     // GENERATE_AND_PLAY_HF(wallet_rpc_multiple_receivers, "5-*"); work in progress -- sowle
     GENERATE_AND_PLAY_HF(wallet_chain_switch_with_spending_the_same_ki, "3");
     GENERATE_AND_PLAY(wallet_sending_to_integrated_address);
     GENERATE_AND_PLAY_HF(block_template_blacklist_test, "4-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_hardfork_verification, "5");
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_address, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_signatures, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_illegal_asset_id, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_overspend, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_service_entries, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_history_after_outgoing, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_reorg_spend, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_reorg_receive, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_owner_change_altchain, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_limits, "6"); // change to "6,8-*
-    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_decrypt_op, "6"); // change to "6,8-*
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_address, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_signatures, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_illegal_asset_id, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_overspend, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_service_entries, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_history_after_outgoing, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_reorg_spend, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_reorg_receive, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_owner_change_altchain, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_limits, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_decrypt_op, "6,8-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_and_tx_unlock_time, "5-*");
+    GENERATE_AND_PLAY(wallet_rpc_zc_transfer_decoy_policy);
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below, "4-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below_wo_native, "4-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below_wo_reservation, "4-*");
@@ -1221,8 +1236,9 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY(gen_pos_invalid_coinbase);
     // GENERATE_AND_PLAY(pos_wallet_minting_same_amount_diff_outs); // Long test! Takes ~10 hours to simulate 6000 blocks on 2015 middle-end computer
     //GENERATE_AND_PLAY(pos_emission_test); // Long test! by demand only
-    GENERATE_AND_PLAY(pos_wallet_big_block_test);
+    //GENERATE_AND_PLAY(pos_wallet_big_block_test); // disabled: tx fees are burned now, so the block template never goes over the penalty-free block size (hard cap), and a block bigger than the median can't be built from the pool anymore
     //GENERATE_AND_PLAY(block_template_against_txs_size); // Long test! by demand only
+    GENERATE_AND_PLAY_HF(block_size_penalty_zone, "6-*");
     GENERATE_AND_PLAY_HF(pos_altblocks_validation, "3-*");
     GENERATE_AND_PLAY_HF(pos_mining_with_decoys, "3");
     GENERATE_AND_PLAY_HF(pos_and_no_pow_blocks_between_output_and_stake, "4-*");
@@ -1242,12 +1258,12 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(chain_switching_when_out_spent_in_alt_chain_mixin, "3-*");
     GENERATE_AND_PLAY_HF(chain_switching_when_out_spent_in_alt_chain_ref_id, "3-4");
     GENERATE_AND_PLAY_HF(alt_chain_and_block_tx_fee_median, "3-*");
+    GENERATE_AND_PLAY_HF(chain_switch_with_txs_absent_in_pool, "7-*");
 
     // miscellaneous tests
     GENERATE_AND_PLAY(test_blockchain_vs_spent_keyimges);
     GENERATE_AND_PLAY(test_blockchain_vs_spent_multisig_outs);
     GENERATE_AND_PLAY(block_template_vs_invalid_txs_from_pool);
-    GENERATE_AND_PLAY(cumulative_difficulty_adjustment_test);
     GENERATE_AND_PLAY(cumulative_difficulty_adjustment_test);
     GENERATE_AND_PLAY(cumulative_difficulty_adjustment_test_alt);
     GENERATE_AND_PLAY(prun_ring_signatures);
@@ -1260,6 +1276,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
 
     // tests for outputs mixing in
     GENERATE_AND_PLAY(get_random_outs_test);
+    GENERATE_AND_PLAY(wallet_decoy_pool_selection);
     GENERATE_AND_PLAY(mix_attr_tests);
     GENERATE_AND_PLAY(mix_in_spent_outs);
     GENERATE_AND_PLAY(random_outs_and_burnt_coins);
@@ -1333,6 +1350,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY(input_refers_to_incompatible_by_type_output);
     GENERATE_AND_PLAY_HF(tx_pool_validation_and_chain_switch, "4-5");
     GENERATE_AND_PLAY_HF(tx_coinbase_separate_sig_flag, "4-*");
+    GENERATE_AND_PLAY_HF(tx_coinbase_outs_with_invalid_points, "4-*");
     GENERATE_AND_PLAY(tx_input_mixins);
 
     // Double spend
@@ -1399,8 +1417,23 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(hard_fork_6_and_alt_chain, "6-*");
     GENERATE_AND_PLAY_HF(hard_fork_6_and_self_directed_tx_with_payment_id, "6-*");
     GENERATE_AND_PLAY(hard_fork_6_coinbase_size_rules);
-    GENERATE_AND_PLAY_HF(hard_fork_6_gw_incompatible_with_mode_separate, "6"); // change to "6,8-*
+    GENERATE_AND_PLAY_HF(hard_fork_6_gw_incompatible_with_mode_separate, "6,8-*");
     GENERATE_AND_PLAY(hard_fork_6_asset_descriptor_limits);
+    GENERATE_AND_PLAY_HF(hard_fork_6_gw_bad_outs, "6,8-*");
+    GENERATE_AND_PLAY_HF(hard_fork_6_gw_bad_ins, "6,8-*");
+    GENERATE_AND_PLAY_HF(hard_fork_6_gw_reorg_refund_overflow, "6,8-*");
+    GENERATE_AND_PLAY_HF(hard_fork_8_gw_input_composition, "6,8-*");
+    GENERATE_AND_PLAY_HF(hard_fork_6_gw_to_gw_transfer, "6,8-*");
+
+    GENERATE_AND_PLAY(hf_booster_hf8_activation_basic);
+    GENERATE_AND_PLAY(hf_booster_gentime_basic);
+    GENERATE_AND_PLAY(hf_booster_reorg_before_activation);
+    GENERATE_AND_PLAY(hf_booster_reorg_after_activation);
+    GENERATE_AND_PLAY(hf_booster_rollback_on_invalid_block);
+    GENERATE_AND_PLAY(hf_booster_invalid_boosters_rejected);
+    GENERATE_AND_PLAY(hf_booster_unsupported_hf_halts);
+    GENERATE_AND_PLAY(hf_booster_unknown_hf_halts);
+    GENERATE_AND_PLAY_INTERMITTED_BY_BLOCKCHAIN_SAVELOAD(hf_booster_unknown_hf_halts);
 
     // GW address alt-chain tests
     GENERATE_AND_PLAY(gw_addr_altchain_spend_in_both_chains);
@@ -1408,6 +1441,21 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY(gw_addr_altchain_no_cross_chain_usage);
     GENERATE_AND_PLAY(gw_addr_altchain_owner_change);
     GENERATE_AND_PLAY(gw_addr_register_output_rollback);
+
+    // GW address nonce tests
+    GENERATE_AND_PLAY_HF(gw_nonce_strict_order, "6,8-*");
+    GENERATE_AND_PLAY_HF(gw_nonce_per_tx_and_per_address, "6,8-*");
+    GENERATE_AND_PLAY_HF(gw_nonce_chain_switch, "6,8-*");
+    // GW address nonce: tx pool rules, block template and pool cleanup (played in callbacks)
+    GENERATE_AND_PLAY_HF(gw_nonce_pool_rules, "8-*");
+    GENERATE_AND_PLAY_HF(gw_nonce_block_template, "8-*");
+    GENERATE_AND_PLAY_HF(gw_nonce_template_size_caps, "8-*");
+    GENERATE_AND_PLAY_HF(gw_nonce_reorg_and_pool, "8-*");
+
+    // tx proofs witness (HF8): tx pool, blocks, chain switch, coinbase, activation (played in callbacks)
+    GENERATE_AND_PLAY_HF(tx_proofs_witness_pool_and_blocks, "8-*");
+    GENERATE_AND_PLAY_HF(tx_proofs_witness_coinbase, "8-*");
+    GENERATE_AND_PLAY(tx_proofs_witness_hf8_activation);
 
     GENERATE_AND_PLAY_HF(isolate_auditable_and_proof, "2-*");
     
@@ -1424,6 +1472,8 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY(zarcanum_pos_block_math);
     GENERATE_AND_PLAY(zarcanum_in_alt_chain);
     GENERATE_AND_PLAY_HF(zarcanum_in_alt_chain_2, "4-*");
+    GENERATE_AND_PLAY_HF(alt_chain_ring_members_age, "4-*");
+    GENERATE_AND_PLAY_HF(pos_block_stake_input_ref_by_id, "4-*");
     GENERATE_AND_PLAY(assets_and_explicit_native_coins_in_outs);
     GENERATE_AND_PLAY(zarcanum_block_with_txs);
     GENERATE_AND_PLAY_HF(block_template_and_invalid_tx_proofs, "5-*");
@@ -1533,6 +1583,7 @@ int main(int argc, char* argv[])
   command_line::add_arg(desc_options, arg_worker_id);
   command_line::add_arg(desc_options, arg_run_root);
   command_line::add_arg(desc_options, arg_shm_name);
+  command_line::add_arg(desc_options, arg_beep);
 
   currency::core::init_options(desc_options);
   tools::db::db_backend_selector::init_options(desc_options);
@@ -1581,8 +1632,11 @@ int main(int argc, char* argv[])
   else
     g_runner.reset();
 
-  if (is_worker && multiprocess_enabled)
+  if (is_worker)
+  {
     init_shared_fail_report_if_needed();
+    CHECK_AND_ASSERT_MES(g_shm_state != nullptr, 1, "Worker could not attach to multiprocess shared memory");
+  }
 
   bool skip_all_till_the_end = false;
   size_t tests_count = 0;
@@ -1792,7 +1846,10 @@ int main(int argc, char* argv[])
     return 2;
   }*/
 #ifdef _WIN32
-  ::Beep(1050, 1000);
+  if(command_line::has_arg(g_vm, arg_beep))
+  {
+    ::Beep(1050, 1000);
+  }
 #endif
 
   return serious_failures_count == 0 ? 0 : 1;
