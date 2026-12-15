@@ -1491,8 +1491,6 @@ bool hardfork_4_pos_decoy_transition::c1(currency::core& c, size_t ev_index, con
 
   const double p_zero_opposite = std::pow(0.95, decoy_count);
   const double p_one_opposite = decoy_count * 0.05 * std::pow(0.95, decoy_count - 1);
-  const double p_nonzero_opposite = 1.0 - p_zero_opposite;
-  const double p_singleton_with_opposite_real = p_one_opposite / p_nonzero_opposite;
   const auto check_signed_pos_distribution = [&](tools::wallet2& wallet, bool stake_is_coinbase) -> bool
   {
     tools::wallet2::mining_context ctx{};
@@ -1570,8 +1568,7 @@ bool hardfork_4_pos_decoy_transition::c1(currency::core& c, size_t ev_index, con
     }
     wallet.set_core_proxy(m_core_proxy);
     const double ordinary_pct = 100.0 * ordinary_total / (samples * decoy_count);
-    // An ordinary stake redraws zero and fills the first ordinary slot of the accepted draw.
-    const double expected_pct = stake_is_coinbase ? 5.0 : 5.0 / p_nonzero_opposite - 100.0 / decoy_count;
+    constexpr double expected_pct = 5.0;
     LOG_PRINT_L0("DECOY_TEST_COMPOSITION case=" << (stake_is_coinbase ? "staking" : "staking_ordinary_full")
       << " sample=signed_pos_miner_tx real_class=" << (stake_is_coinbase ? "coinbase" : "ordinary")
       << " rings=" << samples << " decoys_per_ring=" << decoy_count << " ordinary_decoys=" << ordinary_total
@@ -1582,10 +1579,12 @@ bool hardfork_4_pos_decoy_transition::c1(currency::core& c, size_t ev_index, con
     CHECK_AND_ASSERT_MES(std::any_of(rings_by_visible_ordinary.begin() + real_ordinary + 2, rings_by_visible_ordinary.end(),
       [](size_t count) { return count > 0; }), false, "no signed ring selected multiple ordinary decoys");
     const double no_ordinary_decoy_share = static_cast<double>(rings_by_visible_ordinary[real_ordinary]) / samples;
-    const double expected_no_ordinary_decoy = stake_is_coinbase ? p_zero_opposite : p_singleton_with_opposite_real;
-    CHECK_AND_ASSERT_MES(std::abs(no_ordinary_decoy_share - expected_no_ordinary_decoy) <= 0.06, false,
-      "signed PoS rings without ordinary decoys: " << no_ordinary_decoy_share << ", expected about " << expected_no_ordinary_decoy);
-    CHECK_AND_ASSERT_EQ(rings_by_visible_ordinary.back(), 0);
+    const double one_ordinary_decoy_share = static_cast<double>(rings_by_visible_ordinary[real_ordinary + 1]) / samples;
+    CHECK_AND_ASSERT_MES(std::abs(no_ordinary_decoy_share - p_zero_opposite) <= 0.06, false,
+      "signed PoS rings without ordinary decoys: " << no_ordinary_decoy_share << ", expected about " << p_zero_opposite);
+    CHECK_AND_ASSERT_MES(std::abs(one_ordinary_decoy_share - p_one_opposite) <= 0.06, false,
+      "signed PoS rings with one ordinary decoy: " << one_ordinary_decoy_share << ", expected about " << p_one_opposite);
+    CHECK_AND_ASSERT_EQ(rings_by_visible_ordinary[stake_is_coinbase ? decoy_count + 1 : 0], 0);
     return true;
   };
 
@@ -1730,7 +1729,7 @@ bool hardfork_4_pos_decoy_transition::c1(currency::core& c, size_t ev_index, con
   alice_wlt->set_core_proxy(m_core_proxy);
   CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
   const double no_coinbase_decoy_share = static_cast<double>(return_spends_without_coinbase_decoys) / return_spend_samples;
-  CHECK_AND_ASSERT_MES(std::abs(no_coinbase_decoy_share - p_singleton_with_opposite_real) <= 0.12, false,
+  CHECK_AND_ASSERT_MES(std::abs(no_coinbase_decoy_share - p_zero_opposite) <= 0.12, false,
     "spends of a coinbase stake return without MINED_TRANSFER had no coinbase decoys in " << no_coinbase_decoy_share << " of rings");
   LOG_PRINT_L3("DECOY_TEST_STATS test=hardfork_4_pos_decoy_transition case=pos_stake_return"
     << " rings=" << return_spend_samples << " decoys_per_ring=" << decoy_count

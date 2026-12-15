@@ -4856,12 +4856,9 @@ bool wallet_rpc_zc_transfer_decoy_policy::c1(currency::core& c, size_t ev_index,
       ++normal_rings_by_coinbase[coinbase_decoys];
       if (seed == 0)
         normal_coinbase_first = coinbase_decoys;
-      // Both wallets start with the same draw, but Bob rerolls a zero draw.
-      const size_t first_draw_coinbase = coinbase_decoys;
+
       CHECK_AND_ASSERT_MES(prepare_and_count(*bob_wallet, *bob_proxy, bob_indices, seed, coinbase_decoys),
         false, "reward-funded transfer preparation failed for seed " << seed);
-      if (first_draw_coinbase > 0)
-        CHECK_AND_ASSERT_EQ(coinbase_decoys + 1, first_draw_coinbase);
       reward_coinbase_total += coinbase_decoys;
       ++reward_rings_by_coinbase[coinbase_decoys + 1]; // includes the real coinbase output
       if (seed == 0)
@@ -4869,34 +4866,35 @@ bool wallet_rpc_zc_transfer_decoy_policy::c1(currency::core& c, size_t ev_index,
     }
   }
 
-  const auto log_composition = [&](const char* real_class, size_t coinbase_total, double expected_coinbase_pct,
-    const std::vector<size_t>& rings_by_visible_coinbase)
+  const double p_zero_coinbase = std::pow(0.95, decoy_count);
+  const double p_one_coinbase = decoy_count * 0.05 * std::pow(0.95, decoy_count - 1);
+  const auto check_composition = [&](bool real_is_coinbase, size_t coinbase_total,
+    const std::vector<size_t>& rings_by_visible_coinbase) -> bool
   {
+    const char* real_class = real_is_coinbase ? "coinbase" : "ordinary";
+    const size_t real_coinbase = real_is_coinbase ? 1 : 0;
     const size_t ordinary_total = total_decoys - coinbase_total;
+    const double coinbase_pct = 100.0 * coinbase_total / total_decoys;
     LOG_PRINT_L0("DECOY_TEST_COMPOSITION case=spend_" << real_class << " sample=wallet_preparation real_class=" << real_class << " rings=" << samples
       << " decoys_per_ring=" << decoy_count << " total_decoys=" << total_decoys
       << " coinbase_decoys=" << coinbase_total << " ordinary_decoys=" << ordinary_total
-      << " expected_coinbase_pct=" << expected_coinbase_pct << " expected_ordinary_pct=" << 100 - expected_coinbase_pct
-      << " actual_coinbase_pct=" << 100.0 * coinbase_total / total_decoys
+      << " expected_coinbase_pct=5 expected_ordinary_pct=95"
+      << " actual_coinbase_pct=" << coinbase_pct
       << " actual_ordinary_pct=" << 100.0 * ordinary_total / total_decoys
       << " available_coinbase=" << coinbase_indices.size() << " available_ordinary=" << ordinary_indices.size()
       << " ring_size=" << decoy_count + 1 << " rings_by_visible_coinbase=" << rings_by_visible_coinbase);
+    CHECK_AND_ASSERT_MES(std::abs(coinbase_pct - 5.0) <= 1.0, false,
+      real_class << " transfer selected " << coinbase_pct << "% coinbase decoys, expected about 5%");
+    const double zero_share = static_cast<double>(rings_by_visible_coinbase[real_coinbase]) / samples;
+    const double one_share = static_cast<double>(rings_by_visible_coinbase[real_coinbase + 1]) / samples;
+    CHECK_AND_ASSERT_MES(std::abs(zero_share - p_zero_coinbase) <= 0.06, false,
+      real_class << " transfer rings without coinbase decoys: " << zero_share << ", expected about " << p_zero_coinbase);
+    CHECK_AND_ASSERT_MES(std::abs(one_share - p_one_coinbase) <= 0.06, false,
+      real_class << " transfer rings with one coinbase decoy: " << one_share << ", expected about " << p_one_coinbase);
+    return true;
   };
-  // A reward-funded transfer accepts positive draws and fills the first coinbase slot with the real output.
-  const double nonzero_draw_probability = 1.0 - std::pow(0.95, decoy_count);
-  const double expected_reward_coinbase_pct = 100.0 * (0.05 / nonzero_draw_probability - 1.0 / decoy_count);
-  const double expected_single_coinbase_share = decoy_count * 0.05 * std::pow(0.95, decoy_count - 1) / nonzero_draw_probability;
-  log_composition("ordinary", normal_coinbase_total, 5, normal_rings_by_coinbase);
-  log_composition("coinbase", reward_coinbase_total, expected_reward_coinbase_pct, reward_rings_by_coinbase);
-  const double normal_coinbase_pct = 100.0 * normal_coinbase_total / total_decoys;
-  CHECK_AND_ASSERT_MES(normal_coinbase_pct >= 4 && normal_coinbase_pct <= 6, false,
-    "ordinary transfer selected " << normal_coinbase_pct << "% coinbase decoys, expected about 5%");
-  const double reward_coinbase_pct = 100.0 * reward_coinbase_total / total_decoys;
-  CHECK_AND_ASSERT_MES(std::abs(reward_coinbase_pct - expected_reward_coinbase_pct) <= 0.5, false,
-    "reward-funded transfer selected " << reward_coinbase_pct << "% coinbase decoys, expected about " << expected_reward_coinbase_pct << "%");
-  const double single_coinbase_share = static_cast<double>(reward_rings_by_coinbase[1]) / samples;
-  CHECK_AND_ASSERT_MES(std::abs(single_coinbase_share - expected_single_coinbase_share) <= 0.06, false,
-    "reward-funded transfers with one visible coinbase: " << single_coinbase_share << ", expected about " << expected_single_coinbase_share);
+  CHECK_AND_ASSERT_MES(check_composition(false, normal_coinbase_total, normal_rings_by_coinbase), false, "ordinary transfer distribution failed");
+  CHECK_AND_ASSERT_MES(check_composition(true, reward_coinbase_total, reward_rings_by_coinbase), false, "reward-funded transfer distribution failed");
 
   // also check one signed transfer from each wallet
   CHECK_AND_ASSERT_MES(transfer_and_count(ALICE_ACC_IDX, alice_indices, candidates, 0, coinbase_decoys), false, "signed ordinary transfer failed");
