@@ -5016,8 +5016,8 @@ bool wallet2::proxy_to_daemon(const std::string& uri, const std::string& body, i
   return m_core_proxy->call_COMMAND_RPC_INVOKE(uri, body, response_code, response_body);
 }
 //----------------------------------------------------------------------------------------------------
-void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::vector<out_entry>& noncb_candidates,
-  size_t wanted_decoys_count, uint64_t real_gindex, decoy_selection_generator::dist_kind mode, std::vector<out_entry>& decoy_storage_out)
+void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::vector<out_entry>& noncb_candidates, size_t wanted_decoys_count,
+  uint64_t real_gindex, decoy_selection_generator::dist_kind mode, std::vector<out_entry>& decoy_storage_out)
 {
   decoy_storage_out.clear();
 
@@ -5044,15 +5044,19 @@ void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::ve
   };
 
   const bool prefer_coinbase = (mode == decoy_selection_generator::dist_kind::coinbase);
-  std::vector<out_entry>& preferred = prefer_coinbase ? coinbase_candidates : noncb_candidates;
+  std::vector<out_entry>& preferred = prefer_coinbase ? coinbase_candidates : noncb_candidates;// for coinbase - coinbase pool, for non-coinbase - non-coinbase pool preferred
   std::vector<out_entry>& opposite = prefer_coinbase ? noncb_candidates : coinbase_candidates;
-
-  bool include_one_opposite = ((crypto::rand<uint32_t>() % 100) < WALLET_NONCB_SET_PROB_PERCENT) && !opposite.empty();
 
   size_t pref_cur = 0, opp_cur = 0;
 
-  if (include_one_opposite)
-    take_next_unique(opposite, opp_cur);
+  // roll once per decoy, caller adds the real output separately
+  size_t opposite_wanted = 0;
+  for (size_t i = 0; i < wanted_decoys_count; ++i)
+    if ((crypto::rand<uint32_t>() % 100) < WALLET_NONCB_SET_PROB_PERCENT)
+      ++opposite_wanted;
+
+  while (decoy_storage_out.size() < wanted_decoys_count && opposite_wanted > 0 && take_next_unique(opposite, opp_cur))
+    --opposite_wanted;
 
   while (decoy_storage_out.size() < wanted_decoys_count)
   {

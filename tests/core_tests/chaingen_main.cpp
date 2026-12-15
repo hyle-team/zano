@@ -1213,6 +1213,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(wallet_rpc_gateway_limits, "6,8-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_gateway_decrypt_op, "6,8-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_and_tx_unlock_time, "5-*");
+    GENERATE_AND_PLAY(wallet_rpc_zc_transfer_decoy_policy);
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below, "4-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below_wo_native, "4-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below_wo_reservation, "4-*");
@@ -1275,6 +1276,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
 
     // tests for outputs mixing in
     GENERATE_AND_PLAY(get_random_outs_test);
+    GENERATE_AND_PLAY(wallet_decoy_pool_selection);
     GENERATE_AND_PLAY(mix_attr_tests);
     GENERATE_AND_PLAY(mix_in_spent_outs);
     GENERATE_AND_PLAY(random_outs_and_burnt_coins);
