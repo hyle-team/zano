@@ -1264,7 +1264,6 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY(test_blockchain_vs_spent_multisig_outs);
     GENERATE_AND_PLAY(block_template_vs_invalid_txs_from_pool);
     GENERATE_AND_PLAY(cumulative_difficulty_adjustment_test);
-    GENERATE_AND_PLAY(cumulative_difficulty_adjustment_test);
     GENERATE_AND_PLAY(cumulative_difficulty_adjustment_test_alt);
     GENERATE_AND_PLAY(prun_ring_signatures);
     GENERATE_AND_PLAY(gen_simple_chain_001);
