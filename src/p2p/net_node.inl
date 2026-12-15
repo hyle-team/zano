@@ -1507,7 +1507,7 @@ namespace nodetool
         }
         m_net_server.get_config_object().close(ping_context.m_connection_id);
         cb();
-      });
+      }, m_config.m_net_config.ping_connection_timeout);
 
       if(!inv_call_res)
       {
