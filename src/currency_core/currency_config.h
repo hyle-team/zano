@@ -169,6 +169,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define P2P_DEFAULT_WHITELIST_CONNECTIONS_PERCENT       70
 #define P2P_FAILED_ADDR_FORGET_SECONDS                  (60*5)     //5 minutes
 #define P2P_FAILED_ADDR_CACHE_MAX_SIZE                  1000      //hard cap for m_conn_fails_cache size
+#define P2P_MAX_PENDING_BACK_PINGS                      64
 #define P2P_DEFAULT_MAX_INCOMING_CONNECTIONS_COUNT      200
 #define P2P_DEFAULT_MAX_CONNECTIONS_PER_IP              3          //allowed count of connections from single IP, including white list
 
