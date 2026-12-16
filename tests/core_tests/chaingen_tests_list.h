@@ -28,6 +28,7 @@
 #include "checkpoints_tests.h"
 #include "wallet_tests.h"
 #include "wallet_rpc_tests.h"
+#include "plain_wallet_tests.h"
 #include "multisig_wallet_tests.h"
 #include "escrow_wallet_tests.h"
 #include "escrow_wallet_altchain_test.h"

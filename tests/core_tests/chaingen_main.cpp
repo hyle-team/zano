@@ -444,6 +444,11 @@ bool gen_and_play_intermitted_by_blockchain_saveload(const char* const genclass_
     });                                                                                                    \
   } while (0)
 
+// The hardfork(s) the main network lives on today, as a mask for GENERATE_AND_PLAY_HF.
+// It is for the tests that check how the software works now (and not a hardfork transition or the rules of an old hardfork):
+// they are registered with this mask, and they all move on when this single line is changed.
+#define TESTS_CURRENT_MAINNET_HARDFORKS "7"
+
 #define GENERATE_AND_PLAY_HF(genclass, hardfork_str_mask)                                                  \
   do {                                                                                                     \
     const std::string __gen_name = #genclass;                                                              \
@@ -1491,7 +1496,24 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
 
     GENERATE_AND_PLAY_HF(pos_fuse_test, "4-*");
     GENERATE_AND_PLAY_HF(wallet_reorganize_and_trim_test, "4-*");
-    GENERATE_AND_PLAY_HF(wallet_rpc_thirdparty_custody, "5-*");    
+    GENERATE_AND_PLAY_HF(wallet_rpc_thirdparty_custody, "5-*");
+
+    // plain_wallet interface (mobile wallets), no network involved: the library talks to the RPC server of the test core in-process
+    GENERATE_AND_PLAY_HF(plain_wallet_lifecycle, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_files, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_restore_and_sync, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_transfer, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_status_loop, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_history_paging, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_assets, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_aliases, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_ionic_swap, TESTS_CURRENT_MAINNET_HARDFORKS);
+    GENERATE_AND_PLAY_HF(plain_wallet_node_connection, TESTS_CURRENT_MAINNET_HARDFORKS);
+#if ZANO_LAST_SUPPORTED_HARDFORK_ID + 1 < ZANO_HARDFORKS_TOTAL
+    // needs a hardfork that is known to the build and is not supported by it yet
+    GENERATE_AND_PLAY_HF(plain_wallet_unsupported_hardfork, TESTS_CURRENT_MAINNET_HARDFORKS);
+#endif
+    GENERATE_AND_PLAY_HF(plain_wallet_concurrency, TESTS_CURRENT_MAINNET_HARDFORKS);
 
     GENERATE_AND_PLAY_HF(attachment_isolation_test, "4-*");
 

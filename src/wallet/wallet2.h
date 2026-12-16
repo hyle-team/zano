@@ -777,6 +777,9 @@ namespace tools
     void set_use_deffered_global_outputs(bool use);
     void set_do_not_unlock_reserved_on_idle(bool val) {m_do_not_unlock_reserved_on_idle = val;}
     void set_use_assets_whitelisting(bool use);
+    // false: the wallet never downloads the public whitelist of assets (WALLET_ASSETS_WHITELIST_URL), it works with the one it has.
+    // Unlike set_use_assets_whitelisting() it is not a part of the wallet state: it is kept when the wallet is loaded, restored or resynchronized.
+    void set_assets_whitelist_download(bool enabled) { m_assets_whitelist_download = enabled; }
     construct_tx_param get_default_construct_tx_param_inital();
     void set_disable_tor_relay(bool disable);
     uint64_t get_default_fee() {return TX_DEFAULT_FEE;}
@@ -1028,6 +1031,7 @@ private:
 
     bool m_do_rise_transfer;
     bool m_do_not_unlock_reserved_on_idle = false;
+    bool m_assets_whitelist_download = true;
     
     bool m_defragmentation_tx_enabled;
     uint64_t m_max_allowed_output_amount_for_defragmentation_tx;

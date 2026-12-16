@@ -16,6 +16,7 @@
   #define DAEMON_IDLE_UPDATE_TIME_MS        2000
   #define TX_POOL_SCAN_INTERVAL             1
 #endif
+#define WALLET_WORKER_IDLE_TIME_MS          100
 
 namespace tools
 {

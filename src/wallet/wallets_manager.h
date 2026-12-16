@@ -69,6 +69,7 @@ public:
     std::atomic<uint64_t> last_wallet_synch_height;
     std::atomic<uint64_t>* plast_daemon_height;
     std::atomic<uint64_t>* plast_daemon_network_state;
+    std::atomic<uint64_t>* pworker_idle_time_ms;
     //std::atomic<bool>* plast_daemon_is_disconnected;
     std::shared_ptr<const tools::proxy_diagnostic_info> m_pproxy_diagnostig_info;
     std::atomic<bool> has_related_alias_in_unconfirmed;
@@ -182,6 +183,20 @@ public:
   bool is_core_initialized() { return m_core_initialized;}
   bool is_remote_node_mode() const { return m_remote_node_mode; }
 
+  // Remote node mode only, optional, to be called before init().
+  // Every connection to the daemon (the manager's own one and one per wallet) takes its HTTP client from this factory
+  // instead of the regular HTTP(S) client, so the requests can be delivered to a daemon without a network (in-process).
+  typedef std::function<std::shared_ptr<epee::net_utils::http::i_http_client>()> daemon_http_transport_factory_t;
+  void set_daemon_http_transport_factory(daemon_http_transport_factory_t factory) { m_daemon_http_transport_factory = factory; }
+  // How often the daemon state is polled, DAEMON_IDLE_UPDATE_TIME_MS by default. To be called before start().
+  void set_daemon_idle_update_time(uint64_t milliseconds) { m_daemon_idle_update_time_ms = milliseconds; }
+  // How long the worker thread of a wallet sleeps between its iterations, WALLET_WORKER_IDLE_TIME_MS by default.
+  // Can be called at any time, the wallets that are opened already follow it too.
+  void set_wallet_worker_idle_time(uint64_t milliseconds) { m_wallet_worker_idle_time_ms = milliseconds; }
+  // Whether a wallet that is generated, restored or opened from now on downloads the public whitelist of assets
+  // (WALLET_ASSETS_WHITELIST_URL). On by default.
+  void set_assets_whitelist_download(bool enabled) { m_assets_whitelist_download = enabled; }
+
 private:
   // caller must hold m_wallets_lock
   bool get_opened_wallets_unlocked(std::list<view::open_wallet_response>& result);
@@ -196,8 +211,10 @@ private:
   bool get_last_blocks(view::daemon_status_info& dsi);
   void update_wallets_info();
   void init_wallet_entry(wallet_vs_options& wo, uint64_t id);
+  void init_wallet_remote_node_connection(tools::wallet2& w);
   static void prepare_wallet_status_info(wallet_vs_options& wo, view::wallet_status_info& wsi);
   bool get_is_remote_daemon_connected();
+  bool get_is_server_incompatible();
 
   template<typename guarded_code_t, typename error_prefix_maker_t>
   bool do_exception_safe_call(guarded_code_t guarded_code, error_prefix_maker_t error_prefix_maker, std::string& api_return_code_result);
@@ -268,6 +285,10 @@ private:
   tools::socks5::socks5_proxy_settings m_socks5_cfg;
 
   bool m_remote_node_mode;
+  daemon_http_transport_factory_t m_daemon_http_transport_factory;
+  std::atomic<uint64_t> m_daemon_idle_update_time_ms;
+  std::atomic<uint64_t> m_wallet_worker_idle_time_ms;
+  std::atomic<bool> m_assets_whitelist_download;
   bool m_qt_logs_enbaled;
   //bool m_allow_legacy_payment_id_size;
   std::string m_qt_dev_tools;

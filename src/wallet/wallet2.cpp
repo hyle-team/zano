@@ -3086,10 +3086,14 @@ void wallet2::detach_blockchain(uint64_t including_height)
         continue;
       }
 
-      if (!m_unconfirmed_txs.insert(std::make_pair(it->tx_hash, *it)).second)
+      auto insert_result = m_unconfirmed_txs.insert(std::make_pair(it->tx_hash, *it));
+      if (!insert_result.second)
       {
         WLT_LOG_L0("WARNING: can't move wti from transfer history to unconfirmed txs because such id is already here, tx hash: " << it->tx_hash);
+        continue;
       }
+      // the block of this tx is detached, so the tx is an unconfirmed one again; zero height is what tells an unconfirmed tx from a confirmed one
+      insert_result.first->second.height = 0;
     }
     m_transfer_history.erase(it_from, m_transfer_history.end());
   }
@@ -4133,7 +4137,7 @@ bool wallet2::verify_assets_whitelist_signature(const std::string& body, const s
 //----------------------------------------------------------------------------------------------------
 bool wallet2::load_whitelisted_tokens() const
 {
-  if (!m_use_assets_whitelisting)
+  if (!m_use_assets_whitelisting || !m_assets_whitelist_download)
     return true;
   if (WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY[0] == '\0')
     return false;
