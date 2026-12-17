@@ -2097,6 +2097,10 @@ std::string wallets_manager::run_wallet(uint64_t wallet_id)
   GET_WALLET_OPT_BY_ID(wallet_id, wo);
   if (!wo.major_stop && !wo.miner_thread.joinable())
   {
+    // The worker begins with a refresh, and the wallet is busy until the worker says it is in sync.
+    // The flag is set here and not only in the worker, otherwise a request that comes before the thread
+    // gets its first time slice is answered as if the wallet were in sync.
+    wo.w_cb->long_refresh_in_progress = true;
     wo.miner_thread = std::thread(boost::bind(&wallets_manager::wallet_vs_options::worker_func, &wo));
   }  
   return API_RETURN_CODE_OK;

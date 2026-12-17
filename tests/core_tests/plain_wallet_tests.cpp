@@ -12,9 +12,12 @@
 #include "common/callstack_helper.h"
 #include "string_coding.h"
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <exception>
 #include <initializer_list>
 #include <map>
+#include <mutex>
 #include <set>
 #include <thread>
 #include <boost/filesystem.hpp>
@@ -61,6 +64,10 @@ namespace
   // The wallets of the library live by the clock of the machine, and the chain of a test gets 2 minutes older with every block.
   // The chain starts in the past, so its time never gets ahead of the wallets' time, as it never does in real life.
   const uint64_t PW_CHAIN_START_TIME_SHIFT = 12 * 60 * 60;
+  // A wallet restored from a seed phrase starts from the height the daemon estimates for the week the seed phrase was made in.
+  // When that week begins inside the time span of the test chain (a few hours once a week), the estimate may leave out
+  // the blocks that are an hour (30 blocks) and more below the top. What a test restores must be newer than that.
+  const uint64_t PW_RESTORE_FROM_SEED_SAFE_DEPTH = 25;
   // plain_wallet_unsupported_hardfork: the height the next hardfork is active after
   const uint64_t PW_NEXT_HARDFORK_HEIGHT = PW_INITIAL_CHAIN_SIZE + CURRENCY_PRE_HARDFORK_TX_FREEZE_PERIOD + 10;
 
@@ -292,8 +299,36 @@ namespace
       return it != m_nodes.end() && it->second;
     }
 
+    // A node that is slow to answer: the requests to the given URI wait until release_held_requests().
+    // It lets a test look at a wallet in the middle of an operation for as long as it needs, whatever the speed of the machine.
+    // A request that is held goes on by itself after PW_WAIT_TIMEOUT_MS, so a test that fails in between does not hang.
+    void hold_requests(const std::string& uri)
+    {
+      std::lock_guard<std::mutex> lock(m_hold_lock);
+      m_held_uri = uri;
+    }
+
+    void release_held_requests()
+    {
+      {
+        std::lock_guard<std::mutex> lock(m_hold_lock);
+        m_held_uri.clear();
+      }
+      m_hold_cv.notify_all();
+    }
+
     bool serve(const std::string& uri, const std::string& method, const std::string& body, epee::net_utils::http::http_response_info& response)
     {
+      {
+        std::unique_lock<std::mutex> hold_lock(m_hold_lock);
+        if (!m_held_uri.empty() && m_held_uri == uri)
+        {
+          ++requests_on_hold;
+          m_hold_cv.wait_for(hold_lock, std::chrono::milliseconds(PW_WAIT_TIMEOUT_MS), [&]() { return m_held_uri != uri; });
+          --requests_on_hold;
+        }
+      }
+
       boost::shared_lock<boost::shared_mutex> lock(m_rpc_lock);
       if (!m_prpc)
         return false;
@@ -347,8 +382,12 @@ namespace
 
     std::atomic<uint64_t> clients_created{0};
     std::atomic<uint64_t> connects_refused{0};
+    std::atomic<uint64_t> requests_on_hold{0};
 
   private:
+    std::mutex m_hold_lock;
+    std::condition_variable m_hold_cv;
+    std::string m_held_uri;
     boost::shared_mutex m_rpc_lock;
     currency::core_rpc_server* m_prpc;
     epee::critical_section m_lock;
@@ -522,6 +561,7 @@ namespace
     {
       try
       {
+        m_net->release_held_requests();
         plain_wallet::deinit();
         plain_wallet::set_host_options(plain_wallet::host_options());
         m_net->detach();
@@ -568,6 +608,7 @@ namespace
     // the application is killed: nothing is stored
     void kill()
     {
+      m_net->release_held_requests();
       plain_wallet::deinit();
     }
 
@@ -1073,7 +1114,8 @@ bool plain_wallet_lifecycle::c1(currency::core& c, size_t ev_index, const std::v
     {
       cs = jdoc(plain_wallet::get_connectivity_status());
       PW_CHECK(has_keys(cs, "get_connectivity_status", {"is_online:b", "last_daemon_is_disconnected:b", "is_server_busy:b", "is_remote_node_mode:b", "incompatible_server:b", "last_proxy_communicate_timestamp:n"}), "");
-      if (cs.num("last_proxy_communicate_timestamp") != 0)
+      // the fields of one answer are read one after another while the library goes on, so the whole state is waited for
+      if (cs.num("last_proxy_communicate_timestamp") != 0 && cs.flag("is_online") && !cs.flag("last_daemon_is_disconnected"))
         break;
       PW_CHECK(epee::misc_utils::get_tick_count() - started < PW_WAIT_TIMEOUT_MS, "the library has not talked to the node: " << cs.text);
       sleep_ms(PW_POLL_INTERVAL_MS);
@@ -1445,24 +1487,33 @@ bool plain_wallet_restore_and_sync::c1(currency::core& c, size_t ev_index, const
   std::string r = s.init();
   PW_CHECK(is_return_code(r, "OK"), "init answered " << r);
 
-  // 4, the first part: the wallet is made before the library has got the first answer from the node
+  // 4, the first part: the wallet is made right after init, maybe before the library has got the first answer from the node
   app_wallet fresh;
   PW_CHECK(s.generate("fresh", PW_PASS, fresh), "");
 
   // 1
+  // The node is slow to give the blocks out, so the wallet stays in the middle of its first synchronization
+  // for as long as the test looks at it.
+  s.net().hold_requests("/getblocks.bin");
   const std::string miner_seed = m_accounts[MINER_ACC_IDX].get_seed_phrase("");
   app_wallet miner;
   r = plain_wallet::restore(miner_seed, "miner", PW_PASS, "");
   PW_CHECK(s.take_wallet(r, "restore(miner)", miner), "");
   PW_CHECK(miner.address == m_accounts[MINER_ACC_IDX].get_public_address_str() && jdoc(r).str("result.seed") == miner_seed, "restore gave another wallet: " << cut(r));
   PW_CHECK(file_exists(s.wallets_dir() + "miner"), "restore did not make the file");
-  // a wallet that has the whole chain to go through is busy
+  // a wallet that has the whole chain to go through is busy from the moment restore returns, and the application shows it as synchronizing
   {
     jdoc busy = s.wallet_rpc(miner.id, "getbalance", "{}");
-    PW_CHECK(busy.parsed, "getbalance during the first synchronization: " << cut(busy.text));
-    if (busy.has("error"))
-      PW_CHECK(busy.num("error.code") == -1 && busy.str("error.message") == "BUSY", "getbalance during the first synchronization: " << cut(busy.text));
+    PW_CHECK(busy.num("error.code") == -1 && busy.str("error.message") == "BUSY" && !busy.has("result"), "getbalance right after restore: " << cut(busy.text));
+    // the worker of the wallet has begun the synchronization, and it cannot finish it until the node gives the blocks out
+    PW_CHECK(s.wait_status(miner, [](const app_wallet& w) { return w.status == "syncing" && w.wallet_state == 1; }, "the wallet synchronizes"), "");
+    PW_CHECK(wait_for([&]() { return s.net().requests_on_hold != 0; }, "a request for the blocks waits at the node"), "");
+    PW_CHECK(s.update_status(miner), "");
+    PW_CHECK(miner.status == "syncing" && miner.is_in_long_refresh && miner.wallet_state == 1, "status during the first synchronization: " << miner.status_text);
+    busy = s.wallet_rpc(miner.id, "getbalance", "{}");
+    PW_CHECK(busy.num("error.code") == -1 && busy.str("error.message") == "BUSY" && !busy.has("result"), "getbalance during the first synchronization: " << cut(busy.text));
   }
+  s.net().release_held_requests();
   PW_CHECK(s.wait_ready(miner), "");
   PW_CHECK(miner.seen_statuses.count("syncing") == 1 && miner.stores_count == 1, "the first synchronization was not shown as one: stores " << miner.stores_count);
   PW_CHECK(s.net().requests("/getblocks.bin") > 0 && s.net().requests("/getinfo") > 0, "the wallet did not get the blocks from the node of the test: " << s.net().requests_summary());
@@ -2453,7 +2504,8 @@ bool plain_wallet_unsupported_hardfork::c1(currency::core& c, size_t ev_index, c
   PW_CHECK(d.num("error.code") == -1 && d.str("error.message") == "BUSY" && c.get_pool_transactions_count() == 0, "transfer after the hardfork: " << d.text);
   jdoc info(plain_wallet::get_wallet_info(bob.id));
   PW_CHECK(info.str("wi.address") == bob.address, "get_wallet_info after the hardfork: " << cut(info.text));
-  // it stays so
+  // it stays so; get_wallet_info has waited for the refresh the wallet may have been in the middle of, so the height is final now
+  PW_CHECK(s.update_status(bob), "");
   const int64_t stuck_height = bob.wallet_height;
   PW_CHECK(s.mine_blocks(2), "mining failed");
   PW_CHECK(s.wait_status(bob, is_stuck, "the wallet does not follow the chain"), "");
@@ -2590,6 +2642,7 @@ bool plain_wallet_concurrency::c1(currency::core& c, size_t ev_index, const std:
 
   bool scenario_ok = false;
   uint64_t bob_expected = 0;
+  const uint64_t first_payment_chain_size = c.get_current_blockchain_size();
   do
   {
     bool ok = true;
@@ -2607,6 +2660,11 @@ bool plain_wallet_concurrency::c1(currency::core& c, size_t ev_index, const std:
       ok = ok && jdoc(plain_wallet::close_wallet(bob.id)).str("response") == "OK";
       ok = ok && is_return_code(plain_wallet::delete_wallet("bob"), "OK");
       ok = ok && s.mine_blocks(2);
+      if (c.get_current_blockchain_size() - first_payment_chain_size >= PW_RESTORE_FROM_SEED_SAFE_DEPTH)
+      {
+        LOG_ERROR("[plain_wallet test] the first payment is " << c.get_current_blockchain_size() - first_payment_chain_size << " blocks deep, too deep for a wallet that is restored from a seed phrase");
+        ok = false;
+      }
       ok = ok && s.restore(bob_seed, "bob", PW_PASS, "", bob);
       st->wallet_ids[1] = bob.id;
       ok = ok && s.wait_ready(miner) && s.wait_ready(bob);
@@ -2635,12 +2693,15 @@ bool plain_wallet_concurrency::c1(currency::core& c, size_t ev_index, const std:
     scenario_ok = true;
   } while (false);
 
+  // The loops must have really worked beside the scenario. They get the time they need for it:
+  // how many calls fit into the scenario depends on the machine and says nothing about the library.
+  const bool loops_worked = !scenario_ok || wait_for([&]() { return st->calls > 100 * threads_count; }, "the loops have made their calls");
   st->stop = true;
   PW_CHECK(wait_for([&]() { return st->threads_running == 0; }, "the loops have stopped"), "a call to the library hangs, threads left: " << st->threads_running);
   LOG_PRINT_L0("[plain_wallet test] calls made by the loops: " << st->calls << ", answers that are not known: " << st->bad_answers);
   PW_CHECK(scenario_ok, "the scenario of the main thread failed");
   PW_CHECK(st->bad_answers == 0, st->bad_answers << " answers are neither a JSON nor a known text, the first one: " << st->first_bad_answer);
-  PW_CHECK(st->calls > 100 * threads_count, "the loops made " << st->calls << " calls only");
+  PW_CHECK(loops_worked, "the loops made " << st->calls << " calls only");
 
   return true;
 }
