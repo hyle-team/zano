@@ -28,6 +28,9 @@ protected:
   // builds a PoW block with the given txs on top of prev_id (null_hash: on top of the main chain) bypassing the pool, pushes it and checks the outcome
   bool mine_block_with_txs(currency::core& c, const std::vector<currency::transaction>& txs, push_result expected, const std::string& descr,
     const crypto::hash& prev_id = currency::null_hash, uint64_t height = SIZE_MAX, currency::block* p_block = nullptr) const;
+  // pushes a ready block together with the given copies of its txs (as a block from the network comes) and checks that it is refused and not stored (rejected)
+  // or stored as an alternative block (accepted); the main chain must stay as it is in both cases
+  bool push_alt_block_with_txs(currency::core& c, const currency::block& b, const std::vector<currency::transaction>& txs, push_result expected, const std::string& descr) const;
 };
 
 // witness of regular txs: tx pool, blocks, chain switch

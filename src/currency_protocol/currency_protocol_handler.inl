@@ -289,6 +289,7 @@ namespace currency
     {
       LOG_PRINT_RED("Block parsing failed, dropping connection", LOG_LEVEL_0);
       m_p2p->drop_connection(context);
+      m_p2p->add_ip_fail(context.m_remote_ip);
       return 1;
     }
 
@@ -296,6 +297,7 @@ namespace currency
     {
       LOG_PRINT_RED("Block has many tx_hashes (" << b.tx_hashes.size() << "), dropping connection", LOG_LEVEL_0);
       m_p2p->drop_connection(context);
+      m_p2p->add_ip_fail(context.m_remote_ip);
       return 1;
     }
 
@@ -352,6 +354,7 @@ namespace currency
       {
         LOG_ERROR("WRONG TRANSACTION BLOB, too big size " << tx_blob_it->size() << ", rejected");
         m_p2p->drop_connection(context);
+        m_p2p->add_ip_fail(context.m_remote_ip);
         return 1;
       }
 
@@ -361,6 +364,7 @@ namespace currency
       {
         LOG_ERROR("WRONG TRANSACTION BLOB, Failed to parse, rejected");
         m_p2p->drop_connection(context);
+        m_p2p->add_ip_fail(context.m_remote_ip);
         return 1;
       }
       bvc.m_onboard_transactions[tx_hash] = tx;
@@ -373,6 +377,7 @@ namespace currency
     {
       LOG_PRINT_L0("Block verification failed, dropping connection");
       m_p2p->drop_connection(context);
+      m_p2p->add_ip_fail(context.m_remote_ip);
       return 1;
     }
     LOG_PRINT_GREEN("[HANDLE]NOTIFY_NEW_BLOCK EXTRA " << block_id 

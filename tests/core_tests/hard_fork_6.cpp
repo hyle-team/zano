@@ -3316,6 +3316,15 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
     tx.proofs.erase(std::remove_if(tx.proofs.begin(), tx.proofs.end(), [](const proof_v& pv) { return pv.type() == typeid(zc_tx_pub_key_proof); }), tx.proofs.end());
   };
 
+  // The tx key proof is under the proofs witness (HF8+), so a tx whose proofs were changed is sealed again with the tx secret key.
+  // Without that the pool and a main chain block would still refuse it for the tx key proof (the balance check comes first there),
+  // but an alt block would refuse it for the witness, and the alt column of the table would not be about the tx key proof.
+  auto seal_tx_again = [](transaction& tx, const crypto::secret_key& tx_secret_key) -> bool {
+    CHECK_AND_ASSERT_MES(generate_transacion_proofs_witness(tx, tx_secret_key), false, "generate_transacion_proofs_witness failed");
+    CHECK_AND_ASSERT_MES(verify_transacion_proofs_witness(tx), false, "the tx sealed again has no valid witness");
+    return true;
+  };
+
   // a bad tx is tried in the pool, in a main chain block on top of blk_5 and in an alt block on top of blk_4;
   // with a missing or invalid tx key proof (bad_proof) the alt block is accepted, two more empty alt blocks trigger a chain switch,
   // which must fail and leave the main chain and gw balances intact; the tx never gets into the pool, as it comes with blocks only
@@ -3353,22 +3362,26 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
     // T1
     CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
     remove_tx_key_proof(tx);
+    CHECK_AND_ASSERT_TRUE(seal_tx_again(tx, tx_secret_key));
     play_bad_tx(tx, true);
 
     // T2
     CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
     CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(crypto::hash_helper_t::h(CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF, get_transaction_hash(tx)), keypair::generate().sec, get_tx_key_proof(tx).ss));
+    CHECK_AND_ASSERT_TRUE(seal_tx_again(tx, tx_secret_key));
     play_bad_tx(tx, true);
 
     // T3
     CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
     CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(get_transaction_hash(tx), tx_secret_key, get_tx_key_proof(tx).ss));
+    CHECK_AND_ASSERT_TRUE(seal_tx_again(tx, tx_secret_key));
     play_bad_tx(tx, true);
   }
 
   // T4
   CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
   tx.proofs.push_back(get_tx_key_proof(tx));
+  CHECK_AND_ASSERT_TRUE(seal_tx_again(tx, tx_secret_key));
   play_bad_tx(tx, false);
 
   std::list<transaction> accepted_txs;

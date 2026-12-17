@@ -1665,7 +1665,7 @@ bool blockchain_storage::switch_to_alternative_blockchain(alt_chain_type& alt_ch
 
       for(; alt_ch_iter != alt_chain.end(); ++alt_ch_iter)
       {
-        add_block_as_invalid((*alt_ch_iter)->second, (*alt_ch_iter)->first);
+        //add_block_as_invalid((*alt_ch_iter)->second, (*alt_ch_iter)->first); - not marked invalid: the failure may come from a changed copy of a tx, which the block id does not cover
         do_erase_altblock(*alt_ch_iter);
       }
       CHECK_AND_ASSERT_MES(validate_blockchain_prev_links(), false, "EPIC FAIL!");
@@ -8714,7 +8714,7 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
         //CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
       }
       purge_block_data_from_blockchain(bl, tx_processed_count);
-      add_block_as_invalid(bl, id);
+      //add_block_as_invalid(bl, id); //we don't mark block itself as invalid as block fix it's prefix, and tx might be invalid due to proofs corrupted, which doesn't affect prefix hash prefix
       LOG_PRINT_L0("Block with id " << id << " added as invalid because of wrong inputs in transactions");
       bvc.m_verification_failed = true;
       return false;
@@ -8790,7 +8790,7 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
       if (cumulative_block_size != ecbs.v)
       {
         purge_block_data_from_blockchain(bl, tx_processed_count);
-        add_block_as_invalid(bl, id);
+        //add_block_as_invalid(bl, id); //cumulative size missmatch might be caused by altering proofs without actual tx prefix change, so still valid block could be blacklisted
         LOG_PRINT_RED_L0("Block with id " << id << " added as invalid because of missmatch of cumulative_block_size(" << cumulative_block_size << ") and etc_coinbase_block_cumulative_size(" << ecbs.v << ") in coinbase extra under ZANO_HARDFORK_06");
         bvc.m_verification_failed = true;
         return false;
@@ -10235,6 +10235,10 @@ bool blockchain_storage::validate_alt_block_txs(const block& b, const crypto::ha
   }
 
   CHECK_AND_ASSERT_MES(validate_miner_tx_semantic(b.miner_tx, get_object_blobsize(b.miner_tx)), false, "invalid alt block miner tx " << get_transaction_hash(b.miner_tx) << ": semantic validation failed");
+  if(!m_is_in_checkpoint_zone)
+  {
+    CHECK_AND_ASSERT_MES(verify_transacion_proofs_witness(b.miner_tx), false, "invalid alt block miner tx " << get_transaction_hash(b.miner_tx) << ": proofs witness check failed");
+  }
 
   if (is_pos_block(b))
   {
@@ -10281,6 +10285,13 @@ bool blockchain_storage::validate_alt_block_txs(const block& b, const crypto::ha
 
     CHECK_AND_ASSERT_MES(tx.signatures.size() == tx.vin.size(), false, "invalid alt block tx " << tx_id << ": signatures.size() == " <<  tx.signatures.size() << ", tx.vin.size() == " << tx.vin.size());
     CHECK_AND_ASSERT_MES(validate_tx_semantic(tx, get_object_blobsize(tx)), false, "invalid alt block tx " << tx_id << ": semantic validation failed");
+
+    // Nothing outside the prefix is covered by the tx id or the block id. Refuse a changed copy here,
+    // before the block is stored: otherwise it fails only on a chain switch, which marks the rest of the branch invalid.
+    if(!m_is_in_checkpoint_zone)
+    {
+      CHECK_AND_ASSERT_MES(verify_transacion_proofs_witness(tx), false, "invalid alt block tx " << tx_id << ": proofs witness check failed");
+    }
 
     fees.push_back(get_tx_fee(tx));
 

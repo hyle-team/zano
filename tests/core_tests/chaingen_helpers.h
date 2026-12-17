@@ -179,6 +179,10 @@ inline bool mine_next_pow_block_in_playtime_with_given_txs(const currency::accou
   r = currency::find_nonce_for_given_block(b, cbtr.diffic, cbtr.height);
   CHECK_AND_ASSERT_MES(r, false, "find_nonce_for_given_block failed");
 
+  // the block is given out before it is pushed: a caller that expects the core to refuse it may need it (to push it again with other copies of its txs)
+  if (output)
+    *output = b;
+
   currency::block_verification_context bvc{};
   for (auto& tx : txs)
   {
@@ -187,9 +191,6 @@ inline bool mine_next_pow_block_in_playtime_with_given_txs(const currency::accou
   }
   c.handle_incoming_block(t_serializable_object_to_blob(b), bvc);
   CHECK_AND_NO_ASSERT_MES(!bvc.m_verification_failed && !bvc.m_marked_as_orphaned && !bvc.m_already_exists, false, "block verification context check failed");
-
-  if (output)
-    *output = b;
 
   return true;
 }

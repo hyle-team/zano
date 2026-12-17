@@ -17,7 +17,9 @@ using namespace currency;
 //   2) the tx pool rejects a tx whose witness is missing, duplicated, taken from another tx, made with another key,
 //      or made before the sealed data was changed;
 //   3) a block is rejected if one of its txs or its coinbase tx breaks rule 2 (PoW and PoS);
-//   4) an alternative block is not checked for this until the chain switch; the switch fails and the main chain stays;
+//   4) an alternative block is checked for rule 2 when it arrives (its txs and its coinbase tx): a block with a changed copy is refused
+//      and not stored, so the same block with the untouched txs is accepted later; a copy changed and sealed again with the tx secret key
+//      passes this check, and if its proofs are broken, only the chain switch notices that: the switch fails and the main chain stays;
 //   5) a tx with hardfork_id < ZANO_HARDFORK_08 has no witness and is acceptable before HF8 only.
 //
 // Neither the tx id nor the block id depends on signatures, proofs or the witness, so a changed copy keeps the id of the original.
@@ -179,6 +181,31 @@ bool tx_proofs_witness_playtime_base::mine_block_with_txs(currency::core& c, con
   return true;
 }
 
+bool tx_proofs_witness_playtime_base::push_alt_block_with_txs(currency::core& c, const currency::block& b, const std::vector<currency::transaction>& txs, push_result expected, const std::string& descr) const
+{
+  const crypto::hash block_id = get_block_hash(b);
+  const crypto::hash tail_id_before = c.get_tail_id();
+  const size_t alt_blocks_before = c.get_alternative_blocks_count();
+  block_verification_context bvc{};
+  for (const auto& tx : txs)
+    bvc.m_onboard_transactions[get_transaction_hash(tx)] = tx;
+  c.handle_incoming_block(t_serializable_object_to_blob(b), bvc);
+
+  if (expected == accepted)
+  {
+    CHECK_AND_ASSERT_MES(!bvc.m_verification_failed && !bvc.m_marked_as_orphaned && !bvc.m_already_exists && bvc.m_added_to_altchain, false,
+      descr << ": block " << block_id << " must be accepted as alternative, but it is not");
+    CHECK_AND_ASSERT_MES(c.get_alternative_blocks_count() == alt_blocks_before + 1, false, descr << ": block " << block_id << " is accepted, but it is not stored as alternative");
+  }
+  else
+  {
+    CHECK_AND_ASSERT_MES(bvc.m_verification_failed && !bvc.m_added_to_altchain && !bvc.m_added_to_main_chain, false, descr << ": block " << block_id << " must be rejected, but it is not");
+    CHECK_AND_ASSERT_MES(c.get_alternative_blocks_count() == alt_blocks_before, false, descr << ": block " << block_id << " is rejected, but it is stored as alternative");
+  }
+  CHECK_AND_ASSERT_MES(c.get_tail_id() == tail_id_before, false, descr << ": the top block has changed");
+  return true;
+}
+
 //------------------------------------------------------------------------------
 
 bool tx_proofs_witness_pool_and_blocks::c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
@@ -198,8 +225,12 @@ bool tx_proofs_witness_pool_and_blocks::c1(currency::core& c, size_t ev_index, c
   // B1   | hand-built block with a tx without a witness                        | reject
   // B2   | hand-built block with a tx with reordered proofs                    | reject
   // B3   | hand-built block with an untouched tx                               | accept
-  // A1   | alt chain of 2 blocks, the 1st one carries a tx without a witness   | the 1st is accepted as alternative, the switch fails
-  // A2   | alt chain of 2 blocks, the 1st one carries an untouched tx          | the switch succeeds
+  // A1.1 | alt block with a copy of a tx sealed with a foreign key             | reject, the block is not stored
+  // A1.2 | the same block, untouched tx, coinbase sealed with a foreign key    | reject, the block is not stored (same block id)
+  // A1.3 | the same block, untouched tx and coinbase                           | accepted as alternative: A1.1 and A1.2 left no trace
+  // A1.4 | one more alt block on top of it                                     | the switch succeeds
+  // A2   | alt chain of 3 blocks, the 1st one carries a copy of a tx with a    | the 1st is accepted as alternative (proofs are not
+  //      | foreign balance proof, sealed again with the tx secret key          | checked there), the switch fails, the main chain stays
 
   std::shared_ptr<tools::wallet2> miner_wlt = init_playtime_test_wallet(events, c, MINER_ACC_IDX);
   miner_wlt->refresh();
@@ -282,22 +313,69 @@ bool tx_proofs_witness_pool_and_blocks::c1(currency::core& c, size_t ev_index, c
   // A1
   block top{};
   CHECK_AND_ASSERT_TRUE(c.get_blockchain_storage().get_top_block(top));
-  const crypto::hash main_tip_id = get_block_hash(top);
   const uint64_t top_height = get_block_height(top);
   block alt_1{}, alt_2{};
+  const size_t alt_blocks_count = c.get_alternative_blocks_count();
+
+  // A1.1
+  // the copy is sealed with a foreign key and not stripped of the witness: it keeps the size of the original,
+  // and the coinbase of the block commits to the total size of the block's txs
   tx = ft_6.tx;
-  tx.proofs_witness.clear();
-  CHECK_AND_ASSERT_TRUE(mine_block_with_txs(c, { tx }, accepted, "A1, the 1st alt block", top.prev_id, top_height, &alt_1));
-  CHECK_AND_ASSERT_MES(c.get_tail_id() == main_tip_id, false, "A1: the 1st alt block must not change the main chain");
-  CHECK_AND_ASSERT_TRUE(mine_block_with_txs(c, {}, rejected, "A1, the 2nd alt block", get_block_hash(alt_1), top_height + 1));
-  CHECK_AND_ASSERT_EQ(c.get_top_block_height(), top_height);
+  CHECK_AND_ASSERT_TRUE(generate_transacion_proofs_witness(tx, keypair::generate().sec));
+  CHECK_AND_ASSERT_EQ(get_transaction_hash(tx), get_transaction_hash(ft_6.tx));
+  CHECK_AND_ASSERT_EQ(get_object_blobsize(tx), get_object_blobsize(ft_6.tx));
+  CHECK_AND_ASSERT_MES(!verify_transacion_proofs_witness(tx), false, "A1.1: the copy sealed with a foreign key has a valid witness");
+  CHECK_AND_ASSERT_TRUE(mine_block_with_txs(c, { tx }, rejected, "A1.1, alt block with a changed copy of the tx", top.prev_id, top_height, &alt_1));
+  CHECK_AND_ASSERT_MES(alt_1.prev_id == top.prev_id && has_tx_id(alt_1, ft_6.tx), false, "A1.1: the alt block was not built");
+  CHECK_AND_ASSERT_EQ(c.get_alternative_blocks_count(), alt_blocks_count);
+  const crypto::hash alt_1_id = get_block_hash(alt_1);
+
+  // A1.2
+  block alt_1_changed_coinbase = alt_1;
+  CHECK_AND_ASSERT_TRUE(generate_transacion_proofs_witness(alt_1_changed_coinbase.miner_tx, keypair::generate().sec));
+  CHECK_AND_ASSERT_EQ(get_block_hash(alt_1_changed_coinbase), alt_1_id);
+  CHECK_AND_ASSERT_MES(!verify_transacion_proofs_witness(alt_1_changed_coinbase.miner_tx), false, "A1.2: the coinbase sealed with a foreign key has a valid witness");
+  CHECK_AND_ASSERT_TRUE(push_alt_block_with_txs(c, alt_1_changed_coinbase, { ft_6.tx }, rejected, "A1.2, the same alt block with a changed coinbase"));
+
+  // A1.3
+  CHECK_AND_ASSERT_TRUE(push_alt_block_with_txs(c, alt_1, { ft_6.tx }, accepted, "A1.3, the same alt block, untouched"));
+
+  // A1.4
+  CHECK_AND_ASSERT_TRUE(mine_block_with_txs(c, {}, accepted, "A1.4, the 2nd alt block", alt_1_id, top_height + 1, &alt_2));
+  CHECK_AND_ASSERT_MES(c.get_tail_id() == get_block_hash(alt_2), false, "A1.4: the chain switch did not happen");
+  CHECK_AND_ASSERT_EQ(c.get_top_block_height(), top_height + 1);
+  CHECK_AND_ASSERT_MES(c.get_blockchain_storage().have_tx(get_transaction_hash(ft_6.tx)), false, "A1.4: the tx of the 1st alt block is not in the main chain");
 
   // A2
-  CHECK_AND_ASSERT_TRUE(mine_block_with_txs(c, { ft_7.tx }, accepted, "A2, the 1st alt block", top.prev_id, top_height, &alt_1));
-  CHECK_AND_ASSERT_MES(c.get_tail_id() == main_tip_id, false, "A2: the 1st alt block must not change the main chain");
-  CHECK_AND_ASSERT_TRUE(mine_block_with_txs(c, {}, accepted, "A2, the 2nd alt block", get_block_hash(alt_1), top_height + 1, &alt_2));
-  CHECK_AND_ASSERT_MES(c.get_tail_id() == get_block_hash(alt_2), false, "A2: the chain switch did not happen");
+  // the main chain is now ... - alt_1 - alt_2; the new alt chain starts next to alt_1, so its 1st block is lighter than the main chain
+  // (an alt block as heavy as the main chain and with more fees in it would trigger the switch at once, see is_reorganize_required)
+  const crypto::hash main_tip_id_2 = c.get_tail_id();
+  const size_t alt_blocks_count_2 = c.get_alternative_blocks_count();
+  zc_balance_proof foreign_balance_proof{};
+  CHECK_AND_ASSERT_MES(get_type_in_variant_container(ft_5.tx.proofs, foreign_balance_proof), false, "A2: no balance proof in the tx of B3");
+  tx = ft_7.tx;
+  zc_balance_proof* p_balance_proof = get_type_in_variant_container<zc_balance_proof>(tx.proofs);
+  CHECK_AND_ASSERT_MES(p_balance_proof != nullptr, false, "A2: no balance proof in the tx");
+  *p_balance_proof = foreign_balance_proof;
+  CHECK_AND_ASSERT_MES(t_serializable_object_to_blob(tx) != t_serializable_object_to_blob(ft_7.tx), false, "A2: the tx is not changed");
+  CHECK_AND_ASSERT_TRUE(generate_transacion_proofs_witness(tx, ft_7.one_time_key));
+  CHECK_AND_ASSERT_EQ(get_transaction_hash(tx), get_transaction_hash(ft_7.tx));
+  CHECK_AND_ASSERT_MES(verify_transacion_proofs_witness(tx), false, "A2: the copy sealed again with the tx secret key has no valid witness");
+  block alt_3{}, alt_4{};
+  CHECK_AND_ASSERT_TRUE(mine_block_with_txs(c, { tx }, accepted, "A2, the 1st alt block", top.prev_id, top_height, &alt_3));
+  CHECK_AND_ASSERT_MES(c.get_tail_id() == main_tip_id_2, false, "A2: the 1st alt block must not change the main chain");
+  CHECK_AND_ASSERT_EQ(c.get_alternative_blocks_count(), alt_blocks_count_2 + 1);
+  // two more alt blocks make the alt chain heavier than the main one. Which of them triggers the switch depends on the weights of the two chains
+  // at the same height, so the results of the two calls are not checked: the outcome is.
+  const account_public_address& miner_addr = m_accounts[MINER_ACC_IDX].get_public_address();
+  mine_next_pow_block_in_playtime_with_given_txs(miner_addr, c, {}, get_block_hash(alt_3), top_height + 1, &alt_4);
+  CHECK_AND_ASSERT_MES(alt_4.prev_id == get_block_hash(alt_3), false, "A2: the 2nd alt block was not built");
+  mine_next_pow_block_in_playtime_with_given_txs(miner_addr, c, {}, get_block_hash(alt_4), top_height + 2);
+  CHECK_AND_ASSERT_MES(c.get_tail_id() == main_tip_id_2, false, "A2: the main chain has changed");
+  // a failed switch erases the alt blocks it could not connect, the 1st one included; if they are still stored, the switch was not tried
+  CHECK_AND_ASSERT_MES(c.get_alternative_blocks_count() == alt_blocks_count_2, false, "A2: the switch was not tried, alt blocks: " << c.get_alternative_blocks_count());
   CHECK_AND_ASSERT_EQ(c.get_top_block_height(), top_height + 1);
+  CHECK_AND_ASSERT_MES(!c.get_blockchain_storage().have_tx(get_transaction_hash(ft_7.tx)), false, "A2: the changed tx is in the main chain");
 
   return true;
 }
