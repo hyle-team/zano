@@ -17,9 +17,9 @@ namespace
   }
 
   // moves the core time beyond the pool lifetime of every tx that is in the pool now and runs the pool cleanup
-  bool expire_pool_txs(currency::core& c)
+  bool expire_pool_txs(currency::core& c, test_core_time::scoped_time& core_time)
   {
-    test_core_time::adjust(test_core_time::get_time() + CURRENCY_MEMPOOL_TX_LIVETIME + 1);
+    core_time.set_time(test_core_time::get_time() + CURRENCY_MEMPOOL_TX_LIVETIME + 1);
     return c.get_tx_pool().remove_stuck_transactions();
   }
 
@@ -45,6 +45,11 @@ bool chain_switch_with_txs_absent_in_pool::c1(currency::core& c, size_t ev_index
   //      |                                                                     | to B and does not return to the pool (the pool forgot it)
   // S5   | alt blocks B2 and B3 on top of B                                    | switch back to B-B2-B3; tx_2 confirmed; tx_1 is unconfirmed
   //      |                                                                     | and does not return to the pool
+
+  // The core time stands still while the scenario is played and moves only when the test moves it.
+  // The pool counts the age of a tx in whole seconds of the core time; with a running clock the age would depend on
+  // where a second of the real clock ends between two steps, and the blocks made below would set the clock anew.
+  test_core_time::scoped_time core_time(test_core_time::get_time());
 
   blockchain_storage& bcs = c.get_blockchain_storage();
   std::shared_ptr<tools::wallet2> miner_wlt = init_playtime_test_wallet(events, c, MINER_ACC_IDX);
@@ -80,7 +85,7 @@ bool chain_switch_with_txs_absent_in_pool::c1(currency::core& c, size_t ev_index
   CHECK_AND_ASSERT_MES(is_in_pool(c, ft_1.tx), false, "S2: tx_1 is not in the pool");
 
   // S3
-  CHECK_AND_ASSERT_TRUE(expire_pool_txs(c));
+  CHECK_AND_ASSERT_TRUE(expire_pool_txs(c, core_time));
   CHECK_AND_ASSERT_MES(!is_in_pool(c, ft_1.tx), false, "S3: tx_1 is still in the pool");
   CHECK_AND_ASSERT_MES(bcs.is_tx_related_to_altblock(tx_1_id), false, "S3: tx_1 is not related to an alt block any more");
   CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
