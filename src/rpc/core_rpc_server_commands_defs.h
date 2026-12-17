@@ -650,7 +650,7 @@ namespace currency
   #define LOOK_UP_STRATEGY_ANY                  "LOOK_UP_STRATEGY_ANY"
   struct COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4
   {
-    DOC_COMMAND("Version 4 of the command to retrieve random decoy outputs for specified amounts, focusing on either pre-zarcanum or post-zarcanum zones based on the amount value.");
+    DOC_COMMAND("Retrieves bare decoy outputs by global amount index and Zarcanum decoy outputs by block height.");
     struct request_batch
     {
       uint64_t input_amount;
@@ -658,8 +658,8 @@ namespace currency
       std::vector<uint64_t> global_offsets{};
       uint64_t ring_size = 0;
       BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(input_amount)            DOC_DSCR("Amount to be processed in the batch.") DOC_EXMP_AUTO(1000000) DOC_END
-        KV_SERIALIZE(heights)                 DOC_DSCR("Array of heights to be processed in the batch.") DOC_EXMP_AUTO(1) DOC_END
+        KV_SERIALIZE(input_amount)            DOC_DSCR("Bare output amount, or zero for Zarcanum outputs.") DOC_EXMP_AUTO(0) DOC_END
+        KV_SERIALIZE(heights)                 DOC_DSCR("Starting heights for Zarcanum outputs. Leave empty for bare output batches.") DOC_EXMP_AUTO(1) DOC_END
         KV_SERIALIZE(global_offsets)          DOC_DSCR("Candidate output indices for a nonzero amount, mutually exclusive with heights. Their number is the requested pool size. Out-of-range indices are reduced modulo the current amount count, duplicates and unsuitable outputs are replaced.") DOC_EXMP_AUTO(0) DOC_END
         KV_SERIALIZE(ring_size)               DOC_DSCR("Requested individual ring size, including the real input, at least 2 and no greater than the candidate count, or 0 for heights.") DOC_EXMP_AUTO(0) DOC_END
       END_KV_SERIALIZE_MAP()
@@ -672,7 +672,7 @@ namespace currency
       std::string           look_up_strategy;           // LOOK_UP_STRATEGY_REGULAR_TX or LOOK_UP_STRATEGY_POS_COINBASE
 
       BEGIN_KV_SERIALIZE_MAP()
-        KV_SERIALIZE(batches)                 DOC_DSCR("List of request batches, each containing an amount and corresponding heights to be processed.") DOC_EXMP_AUTO(1) DOC_END
+        KV_SERIALIZE(batches)                 DOC_DSCR("Batches requesting bare outputs by indices or Zarcanum outputs by heights.") DOC_EXMP_AUTO(1) DOC_END
         KV_SERIALIZE(height_upper_limit)      DOC_DSCR("Maximum blockchain height for height-based batches. If nonzero, decoys must be at this height or older. Ignored for bare index batches.") DOC_EXMP(2555000) DOC_END
         KV_SERIALIZE(look_up_strategy)        DOC_DSCR("LOOK_UP_STRATEGY_REGULAR_TX or LOOK_UP_STRATEGY_POS_COINBASE, for indexed bare batches POS_COINBASE applies the daemons PoS height limit") DOC_EXMP("LOOK_UP_STRATEGY_REGULAR_TX") DOC_END
 
