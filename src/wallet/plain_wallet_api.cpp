@@ -257,16 +257,14 @@ namespace plain_wallet
     set_bundle_working_dir(working_dir);
 
     initialize_logs(log_level);
-    std::string argss_1 = std::string("--remote-node=") + ip + ":" + port;    
-    std::string argss_2 = std::string("--disable-logs-init");
-    char * args[4];
-    static const char* arg0_stub = "stub";
-    args[0] = const_cast<char*>(arg0_stub);
-    args[1] = const_cast<char*>(argss_1.c_str());
-    args[2] = const_cast<char*>(argss_2.c_str());
-    args[3] = nullptr;
+    char stub[] = "stub";
+    char disable_logs_init[] = "--disable-logs-init";
+    char* args[] = {stub, disable_logs_init, nullptr};
+
+    const std::string daemon_address = ip + ":" + port;
+    ptr->gwm.set_remote_node_url(daemon_address);
     std::string command_line_fail_details;
-    if (!(ptr->gwm.init_command_line(3, args, command_line_fail_details) && ptr->gwm.init(nullptr)))
+    if (!(ptr->gwm.init_command_line(2, args, command_line_fail_details) && ptr->gwm.init(nullptr)))
     {
       LOG_ERROR("Failed to init wallets_manager");
       return GENERAL_INTERNAL_ERRROR_INIT;
@@ -284,7 +282,7 @@ namespace plain_wallet
       ptr->postponed_main_worked_started = true;
     }
 
-    ptr->m_common_daemon_proxy.set_connection_addr(ip + ":" + port);
+    ptr->m_common_daemon_proxy.set_connection_addr(daemon_address);
 
     LOG_PRINT_L0("[INIT PLAIN_WALLET_INSTANCE] Ver:" << PROJECT_VERSION_LONG << "(" << BUILD_TYPE << ")" << ENDL << "Working dir: " << working_dir << ENDL << "URL: " << ip << ",  port: " << port);
 
