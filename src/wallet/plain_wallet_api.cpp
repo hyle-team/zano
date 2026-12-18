@@ -275,17 +275,15 @@ namespace plain_wallet
     const host_options host_opt = get_set_host_options();
     if (host_opt.init_logs)
       initialize_logs(log_level);
-    std::string argss_1 = std::string("--remote-node=") + ip + ":" + port;
-    std::string argss_2 = std::string("--disable-logs-init");
-    std::string argss_3 = std::string("--data-dir=") + host_opt.data_dir;
-    char * args[5];
+    std::string argss_1 = std::string("--disable-logs-init");
+    std::string argss_2 = std::string("--data-dir=") + host_opt.data_dir;
+    char * args[4];
     int args_count = 0;
     static const char* arg0_stub = "stub";
     args[args_count++] = const_cast<char*>(arg0_stub);
     args[args_count++] = const_cast<char*>(argss_1.c_str());
-    args[args_count++] = const_cast<char*>(argss_2.c_str());
     if (!host_opt.data_dir.empty())
-      args[args_count++] = const_cast<char*>(argss_3.c_str());
+      args[args_count++] = const_cast<char*>(argss_2.c_str());
     args[args_count] = nullptr;
     if (host_opt.daemon_http_transport_factory)
     {
@@ -297,6 +295,8 @@ namespace plain_wallet
     if (host_opt.wallet_worker_idle_time_ms != 0)
       ptr->gwm.set_wallet_worker_idle_time(host_opt.wallet_worker_idle_time_ms);
     ptr->gwm.set_assets_whitelist_download(host_opt.assets_whitelist_download);
+    const std::string daemon_address = ip + ":" + port;
+    ptr->gwm.set_remote_node_url(daemon_address);
     std::string command_line_fail_details;
     if (!(ptr->gwm.init_command_line(args_count, args, command_line_fail_details) && ptr->gwm.init(nullptr)))
     {
@@ -316,7 +316,7 @@ namespace plain_wallet
       ptr->postponed_main_worked_started = true;
     }
 
-    ptr->m_common_daemon_proxy.set_connection_addr(ip + ":" + port);
+    ptr->m_common_daemon_proxy.set_connection_addr(daemon_address);
 
     LOG_PRINT_L0("[INIT PLAIN_WALLET_INSTANCE] Ver:" << PROJECT_VERSION_LONG << "(" << BUILD_TYPE << ")" << ENDL << "Working dir: " << working_dir << ENDL << "URL: " << ip << ",  port: " << port);
 
