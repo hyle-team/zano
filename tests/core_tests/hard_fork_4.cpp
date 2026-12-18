@@ -480,13 +480,9 @@ bool hardfork_4_bare_decoy_indices::c1(currency::core& c, size_t ev_index, const
           && batch.global_offsets.size() == batch.ring_size, false, "wallet did not request one bare candidate batch per input");
       if (m_change == OLD_NODE)
       {
-        auto legacy_req = req;
-        for (auto& batch : legacy_req.batches)
-        {
-          batch.global_offsets.clear();
-          batch.ring_size = 0;
-        }
-        CHECK_AND_ASSERT_MES(m_delegate->call_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4(legacy_req, rsp), false, "legacy output RPC failed");
+        // a pre-indexed daemon would return empty height batches for this request
+        rsp.blocks_batches.resize(req.batches.size());
+        rsp.status = API_RETURN_CODE_OK;
         m_response = rsp;
         return true;
       }
@@ -621,9 +617,6 @@ bool hardfork_4_bare_decoy_indices::c1(currency::core& c, size_t ev_index, const
     return true;
   };
   std::unordered_set<uint64_t> response_indices;
-  decoded_request.height_upper_limit = 1;
-  CHECK_AND_ASSERT_MES(check_candidate_response(decoded_request, 1, response_indices), false, "legacy height lookup ignored its height limit");
-  CHECK_AND_ASSERT_MES(response_indices.count(0), false, "legacy height lookup omitted the genesis output");
   CHECK_AND_ASSERT_MES(check_candidate_response(candidate_req, 2, response_indices), false, "valid candidates failed");
   CHECK_AND_ASSERT_MES(response_indices.count(0) && response_indices.count(1), false, "valid candidate indices were remapped");
   candidate_req.batches[0].global_offsets = {DECOYS_COUNT + 1, 1}; // index == N must wrap to 0.
@@ -701,6 +694,7 @@ bool hardfork_4_bare_decoy_indices::c1(currency::core& c, size_t ev_index, const
     CHECK_AND_ASSERT_EQ(rsp.status, status);
     return true;
   };
+  CHECK_AND_ASSERT_MES(check_rejected_request(decoded_request, API_RETURN_CODE_FAIL), false, "bare amount with heights was accepted");
   auto bad_req = candidate_req;
   bad_req.batches[0].input_amount = 0;
   CHECK_AND_ASSERT_MES(check_rejected_request(bad_req, API_RETURN_CODE_FAIL), false, "ZC amount accepted in bare mode");
