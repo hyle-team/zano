@@ -241,7 +241,7 @@ public:
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(wallet_id)
-      KV_SERIALIZE(seed_password)
+      KV_SERIALIZE_BLOB_AS_BASE64_STRING(seed_password)
     END_KV_SERIALIZE_MAP()
   };
 
@@ -422,7 +422,7 @@ public:
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(wallet_id)
-      KV_SERIALIZE(pass)
+      KV_SERIALIZE_BLOB_AS_BASE64_STRING(pass)
     END_KV_SERIALIZE_MAP()
   };
 
@@ -549,7 +549,7 @@ public:
     std::string pass;
 
     BEGIN_KV_SERIALIZE_MAP()
-      KV_SERIALIZE(pass)
+      KV_SERIALIZE_BLOB_AS_BASE64_STRING(pass)
     END_KV_SERIALIZE_MAP()
   };
 
