@@ -97,7 +97,7 @@ namespace epee
 	}
 
 
-  
+
   template<class t_pod_type>
 	t_pod_type transform_str_to_t_pod(const std::string& a)
 	{
@@ -119,6 +119,63 @@ namespace epee
     }
 	}
 
+
+  // basic helpers for pod-to-base64 serialization 
+  template<class t_pod_type>
+  std::string transform_t_pod_to_base64_str_internal(const t_pod_type& a)
+  {
+    return epee::string_encoding::base64_encode((unsigned char const*)&a, sizeof a);
+  }
+
+  template<class t_pod_type>
+  std::string transform_t_pod_to_base64_str_internal(const std::optional<t_pod_type>& a)
+  {
+    if (a.has_value())
+      return epee::string_encoding::base64_encode((unsigned char const*)&a.value(), sizeof(t_pod_type));
+    else
+      return "";
+  }
+
+  template<class t_pod_type>
+  std::string transform_t_pod_to_base64_str_internal(const boost::optional<t_pod_type>& a)
+  {
+    if (a.has_value())
+      return epee::string_encoding::base64_encode((unsigned char const*)&a.value(), sizeof(t_pod_type));
+    else
+      return "";
+  }
+
+	//basic helpers for pod-to-hex serialization 
+	template<class t_pod_type>
+	std::string transform_t_pod_to_base64_str(const t_pod_type& a)
+	{
+		return transform_t_pod_to_base64_str_internal(a);
+	}
+  
+
+  template<class t_pod_type>
+	t_pod_type transform_base64_str_to_t_pod(const std::string& a)
+	{
+    t_pod_type res{};
+    if (a.empty())
+      return res;
+    std::string binbuff = epee::string_encoding::base64_decode(a);
+    if constexpr (is_std_optional<t_pod_type>::value)
+    {
+      typename t_pod_type::value_type v{};
+      if (binbuff.size() != sizeof v)
+        throw std::runtime_error(std::string("Unable to transform base64 \"") + a + "\" to pod type " + typeid(typename t_pod_type::value_type).name());
+      memcpy(&v, binbuff.data(), sizeof v);
+      return v;
+    }
+    else
+    {
+      if (binbuff.size() != sizeof res)
+        throw std::runtime_error(std::string("Unable to transform base64 \"") + a + "\" to pod type " + typeid(t_pod_type).name());
+      memcpy(&res, binbuff.data(), sizeof res);
+      return res;
+    }
+	}
 
 
   //basic helpers for blob-to-hex serialization 
