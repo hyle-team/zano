@@ -289,6 +289,8 @@ VARIANT_TAG(debug_archive, crypto::key_image, "key_image");
 VARIANT_TAG(debug_archive, crypto::signature, "signature");
 VARIANT_TAG(debug_archive, crypto::eth_public_key, "eth_public_key");
 VARIANT_TAG(debug_archive, crypto::eth_signature, "eth_signature");
+VARIANT_TAG(debug_archive, crypto::slh_dsa_public_key, "slh_dsa_public_key");
+VARIANT_TAG(debug_archive, crypto::slh_dsa_signature, "slh_dsa_signature");
 
 
 //
@@ -361,6 +363,16 @@ namespace boost
     inline void serialize(Archive &a, crypto::eth_signature &x, const boost::serialization::version_type ver)
     {
       a & reinterpret_cast<char (&)[sizeof(crypto::eth_signature)]>(x);
+    }    
+    template <class Archive>
+    inline void serialize(Archive &a, crypto::slh_dsa_public_key &x, const boost::serialization::version_type ver)
+    {
+      a & reinterpret_cast<char (&)[sizeof(crypto::slh_dsa_public_key)]>(x);
+    }    
+    template <class Archive>
+    inline void serialize(Archive &a, crypto::slh_dsa_signature &x, const boost::serialization::version_type ver)
+    {
+      a & reinterpret_cast<char (&)[sizeof(crypto::slh_dsa_signature)]>(x);
     }    
     template <class Archive>
     inline void serialize(Archive& a, crypto::scalar_vec_t& x, const boost::serialization::version_type ver)

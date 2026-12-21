@@ -6,6 +6,7 @@
 #include <iosfwd>
 #include <string>
 #include "hash.h"
+#include "generic-ops.h"
 
 namespace crypto
 {
@@ -55,38 +56,16 @@ namespace crypto
   bool verify_eddsa_signature(const hash& m, const eddsa_public_key& pub_key, const eddsa_signature& sig) noexcept;
 
 
-  inline bool operator==(const eddsa_public_key& lhs, const eddsa_public_key& rhs)
-  {
-    return memcmp(lhs.data, rhs.data, sizeof lhs.data) == 0;
-  }
-
-  inline bool operator!=(const eddsa_public_key& lhs, const eddsa_public_key & rhs)
-  {
-    return !(lhs == rhs);
-  }
-
-  inline bool operator==(const eddsa_secret_key& lhs, const eddsa_secret_key& rhs)
-  {
-    return memcmp(lhs.data, rhs.data, sizeof lhs.data) == 0;
-  }
-
-  inline bool operator!=(const eddsa_secret_key& lhs, const eddsa_secret_key& rhs)
-  {
-    return !(lhs == rhs);
-  }
-
-  inline bool operator==(const eddsa_signature& lhs, const eddsa_signature& rhs)
-  {
-    return memcmp(lhs.data, rhs.data, sizeof lhs.data) == 0;
-  }
-
-  inline bool operator!=(const eddsa_signature& lhs, const eddsa_signature& rhs)
-  {
-    return !(lhs == rhs);
-  }
-
   std::ostream& operator<<(std::ostream& o, const eddsa_secret_key & v);
   std::ostream& operator<<(std::ostream& o, const eddsa_public_key& v);
   std::ostream& operator<<(std::ostream& o, const eddsa_signature& v);
 
 } // namespace crypto
+
+POD_MAKE_COMPARABLE(crypto, eddsa_public_key);
+POD_MAKE_COMPARABLE(crypto, eddsa_secret_key);
+POD_MAKE_COMPARABLE(crypto, eddsa_signature);
+
+POD_MAKE_LESS_OPERATOR(crypto, eddsa_public_key);
+POD_MAKE_LESS_OPERATOR(crypto, eddsa_secret_key);
+POD_MAKE_LESS_OPERATOR(crypto, eddsa_signature);

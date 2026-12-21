@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <iosfwd>
 #include "hash.h"
+#include "generic-ops.h"
 
 namespace crypto
 {
@@ -41,38 +42,16 @@ namespace crypto
 
   bool is_eth_pub_key_valid_nonzero(const eth_public_key& pub_key) noexcept;
 
-  inline bool operator==(const eth_public_key& lhs, const eth_public_key& rhs)
-  {
-    return memcmp(lhs.data, rhs.data, sizeof lhs.data) == 0;
-  }
-
-  inline bool operator!=(const eth_public_key& lhs, const eth_public_key& rhs)
-  {
-    return !(lhs == rhs);
-  }
-
-  inline bool operator==(const eth_secret_key& lhs, const eth_secret_key& rhs)
-  {
-    return memcmp(lhs.data, rhs.data, sizeof lhs.data) == 0;
-  }
-
-  inline bool operator!=(const eth_secret_key& lhs, const eth_secret_key& rhs)
-  {
-    return !(lhs == rhs);
-  }
-
-  inline bool operator==(const eth_signature& lhs, const eth_signature& rhs)
-  {
-    return memcmp(lhs.data, rhs.data, sizeof lhs.data) == 0;
-  }
-
-  inline bool operator!=(const eth_signature& lhs, const eth_signature& rhs)
-  {
-    return !(lhs == rhs);
-  }
-
   std::ostream& operator<<(std::ostream& o, const eth_secret_key& v);
   std::ostream& operator<<(std::ostream& o, const eth_public_key& v);
   std::ostream& operator<<(std::ostream& o, const eth_signature& v);
 
 } // namespace crypto
+
+POD_MAKE_COMPARABLE(crypto, eth_public_key);
+POD_MAKE_COMPARABLE(crypto, eth_secret_key);
+POD_MAKE_COMPARABLE(crypto, eth_signature);
+
+POD_MAKE_LESS_OPERATOR(crypto, eth_public_key);
+POD_MAKE_LESS_OPERATOR(crypto, eth_secret_key);
+POD_MAKE_LESS_OPERATOR(crypto, eth_signature);

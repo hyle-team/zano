@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <string_view>
 #include "hash.h"
+#include "generic-ops.h"
 
 namespace crypto
 {
@@ -56,5 +57,12 @@ namespace crypto
   
   bool verify_slh_dsa_signature(std::string_view message, std::string_view context_string, const slh_dsa_public_key& pk, const slh_dsa_signature& sig) noexcept;
 
+} // namespace crypto
 
-}
+POD_MAKE_COMPARABLE(crypto, slh_dsa_secret_key);
+POD_MAKE_COMPARABLE(crypto, slh_dsa_public_key);
+POD_MAKE_COMPARABLE(crypto, slh_dsa_signature);
+
+POD_MAKE_LESS_OPERATOR(crypto, slh_dsa_secret_key);
+POD_MAKE_LESS_OPERATOR(crypto, slh_dsa_public_key);
+POD_MAKE_LESS_OPERATOR(crypto, slh_dsa_signature);
