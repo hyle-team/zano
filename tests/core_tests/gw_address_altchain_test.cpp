@@ -36,10 +36,11 @@ static bool sign_gw_inputs(transaction& tx, const crypto::public_key& gw_view_pu
     crypto::hash tx_hash_for_input_sig = currency::prepare_prefix_hash_for_sign(tx, i, tx_id);
     CHECK_AND_ASSERT_MES(tx_hash_for_input_sig != currency::null_hash, false, "prepare_prefix_hash_for_sign failed");
     crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_input_sig);
-    gateway_sig& gws = boost::get<gateway_sig>(sig);
-    CHECKED_GET_SPECIFIC_VARIANT(gws.s, crypto::generic_schnorr_sig_s, gsss, false);
-    crypto::generic_schnorr_sig& gss = static_cast<crypto::generic_schnorr_sig&>(gsss);
+    crypto::generic_schnorr_sig_s gss{};
     CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig<crypto::gt_G>(hash_to_sign, crypto::point_t(gw_spend_kp.pub), crypto::scalar_t(gw_spend_kp.sec), gss));
+    gateway_owner_multisig_item msi{};
+    msi.sig = gss;
+    boost::get<gateway_sig>(sig).multisig = { msi };
   }
   return true;
 }
@@ -154,7 +155,7 @@ bool gw_addr_altchain_spend_in_both_chains::generate(std::vector<test_event_entr
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = m_gw_addr_view.pub;
   gwdo_reg.descriptor.meta_info = "test_gw_addr_altchain_1";
-  gwdo_reg.descriptor.owner_key = m_gw_addr_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_reg, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_1r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_2, blk_1r, miner_acc, tx_reg);
@@ -291,7 +292,7 @@ bool gw_addr_altchain_created_in_fork::generate(std::vector<test_event_entry>& e
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = m_gw_addr_view.pub;
   gwdo_reg.descriptor.meta_info = "test_gw_addr_fork";
-  gwdo_reg.descriptor.owner_key = m_gw_addr_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_reg, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_1r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_b1, blk_1r, miner_acc, tx_reg);
@@ -389,7 +390,7 @@ bool gw_addr_altchain_no_cross_chain_usage::generate(std::vector<test_event_entr
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = m_gw_addr_view.pub;
   gwdo_reg.descriptor.meta_info = "test_gw_addr_nocross";
-  gwdo_reg.descriptor.owner_key = m_gw_addr_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_reg, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_1r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_b1, blk_1r, miner_acc, tx_reg);
@@ -478,7 +479,7 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = m_gw_addr_view.pub;
   gwdo_reg.descriptor.meta_info = "test_gw_addr_owner_change";
-  gwdo_reg.descriptor.owner_key = m_gw_addr_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_reg, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_1r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_2, blk_1r, miner_acc, tx_reg);
@@ -515,7 +516,7 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
     gateway_address_descriptor_operation_update gao_upd{};
     gao_upd.address_id = m_gw_addr_view.pub;
     gao_upd.descriptor.meta_info = "test_gw_addr_owner_change";
-    gao_upd.descriptor.owner_key = m_gw_addr_new_spend.pub;
+    CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gao_upd.descriptor, m_gw_addr_new_spend.pub));
     gwdo_upd.operation = gao_upd;
 
     size_t tx_hardfork_id{};
@@ -557,10 +558,11 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
     gateway_address_ownership_proof gaoop{};
     crypto::hash tx_hash = get_transaction_hash(tx_c_update);
     crypto::hash hash_to_sign_ownership = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_hash);
-    crypto::generic_schnorr_sig_s gsss{};
-    crypto::generic_schnorr_sig& gss = static_cast<crypto::generic_schnorr_sig&>(gsss);
+    crypto::generic_schnorr_sig_s gss{};
     CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig<crypto::gt_G>(hash_to_sign_ownership, crypto::point_t(m_gw_addr_spend.pub), crypto::scalar_t(m_gw_addr_spend.sec), gss));
-    gaoop.sign = gsss;
+    gateway_owner_multisig_item msi{};
+    msi.sig = gss;
+    gaoop.multisig.push_back(msi);
     tx_c_update.proofs.push_back(gaoop);
 
     ADD_CUSTOM_EVENT(events, tx_c_update);
@@ -671,7 +673,7 @@ bool gw_addr_register_output_rollback::generate(std::vector<test_event_entry>& e
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key      = m_gw_addr_view.pub;
   gwdo_reg.descriptor.meta_info = "gw_register_and_credit_same_tx";
-  gwdo_reg.descriptor.owner_key = m_gw_addr_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr_spend.pub));
   gwdo.operation = gwdo_reg;
 
   std::vector<tx_destination_entry> destinations;

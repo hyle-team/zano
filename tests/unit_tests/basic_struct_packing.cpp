@@ -155,85 +155,109 @@ TEST(tx_signatures_packing, 1)
   // GW
   //
 
-  {
-    // 1 gateway_sig / generic_schnorr_sig_s
-    // v(1) + 1 * (1 + v(0) + 1 + (32 + 32)) = 68
-    sigs.clear();
+  auto make_gw_sig = [](const gateway_owner_signature_v& sig, size_t items_count) {
     gateway_sig gws{};
-    crypto::generic_schnorr_sig_s sig{};
-    gws.s = sig;
-    sigs.push_back(gws);
+    for(size_t i = 0; i < items_count; ++i)
+    {
+      gateway_owner_multisig_item msi{};
+      msi.pk_index = static_cast<uint8_t>(i);
+      msi.sig = sig;
+      gws.multisig.push_back(msi);
+    }
+    return gws;
+  };
 
-    ASSERT_EQ(68, t_serializable_object_to_blob(sigs).size());
-    ASSERT_EQ(68, get_object_blobsize(sigs));
+  {
+    // 1 gateway_sig / empty multisig
+    // v(1) + 1 * (1 + v(0) + v(0)) = 4
+    sigs.clear();
+    sigs.push_back(make_gw_sig(crypto::generic_schnorr_sig_s{}, 0));
+
+    ASSERT_EQ(4, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(4, get_object_blobsize(sigs));
   }
 
   {
-    // 128 gateway_sig / generic_schnorr_sig_s
-    // v(128) + 128 * (1 + v(0) + 1 + (32 + 32)) = 8578
+    // 1 gateway_sig / 1 generic_schnorr_sig_s
+    // v(1) + 1 * (1 + v(0) + v(1) + 1 * (v(0) + 1 + 1 + (32 + 32))) = 71
     sigs.clear();
-    gateway_sig gws{};
-    crypto::generic_schnorr_sig_s sig{};
-    gws.s = sig;
+    sigs.push_back(make_gw_sig(crypto::generic_schnorr_sig_s{}, 1));
+
+    ASSERT_EQ(71, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(71, get_object_blobsize(sigs));
+  }
+
+  {
+    // 128 gateway_sig / 1 generic_schnorr_sig_s
+    // v(128) + 128 * (1 + v(0) + v(1) + 1 * (v(0) + 1 + 1 + (32 + 32))) = 8962
+    sigs.clear();
     for(size_t i = 0; i < 128; ++i)
-      sigs.push_back(gws);
+      sigs.push_back(make_gw_sig(crypto::generic_schnorr_sig_s{}, 1));
 
-    ASSERT_EQ(8578, t_serializable_object_to_blob(sigs).size());
-    ASSERT_EQ(8578, get_object_blobsize(sigs));
+    ASSERT_EQ(8962, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(8962, get_object_blobsize(sigs));
   }
 
   {
-    // 1 gateway_sig / eth_signature
-    // v(1) + 1 * (1 + v(0) + 1 + (32 + 32)) = 68
+    // 1 gateway_sig / 3 generic_schnorr_sig_s
+    // v(1) + 1 * (1 + v(0) + v(3) + 3 * (v(0) + 1 + 1 + (32 + 32))) = 205
     sigs.clear();
-    gateway_sig gws{};
-    crypto::eth_signature sig{};
-    gws.s = sig;
-    sigs.push_back(gws);
+    sigs.push_back(make_gw_sig(crypto::generic_schnorr_sig_s{}, 3));
 
-    ASSERT_EQ(68, t_serializable_object_to_blob(sigs).size());
-    ASSERT_EQ(68, get_object_blobsize(sigs));
+    ASSERT_EQ(205, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(205, get_object_blobsize(sigs));
   }
 
   {
-    // 128 gateway_sig / eth_signature
-    // v(128) + 128 * (1 + v(0) + 1 + (32 + 32)) = 8578
+    // 1 gateway_sig / 1 eth_signature
+    // v(1) + 1 * (1 + v(0) + v(1) + 1 * (v(0) + 1 + 1 + (32 + 32))) = 71
     sigs.clear();
-    gateway_sig gws{};
-    crypto::eth_signature sig{};
-    gws.s = sig;
+    sigs.push_back(make_gw_sig(crypto::eth_signature{}, 1));
+
+    ASSERT_EQ(71, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(71, get_object_blobsize(sigs));
+  }
+
+  {
+    // 128 gateway_sig / 1 eth_signature
+    // v(128) + 128 * (1 + v(0) + v(1) + 1 * (v(0) + 1 + 1 + (32 + 32))) = 8962
+    sigs.clear();
     for(size_t i = 0; i < 128; ++i)
-      sigs.push_back(gws);
+      sigs.push_back(make_gw_sig(crypto::eth_signature{}, 1));
 
-    ASSERT_EQ(8578, t_serializable_object_to_blob(sigs).size());
-    ASSERT_EQ(8578, get_object_blobsize(sigs));
+    ASSERT_EQ(8962, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(8962, get_object_blobsize(sigs));
   }
 
   {
-    // 1 gateway_sig / eddsa_signature
-    // v(1) + 1 * (1 + v(0) + 1 + (32 + 32)) = 68
+    // 1 gateway_sig / 1 eddsa_signature
+    // v(1) + 1 * (1 + v(0) + v(1) + 1 * (v(0) + 1 + 1 + (32 + 32))) = 71
     sigs.clear();
-    gateway_sig gws{};
-    crypto::eddsa_signature sig{};
-    gws.s = sig;
-    sigs.push_back(gws);
+    sigs.push_back(make_gw_sig(crypto::eddsa_signature{}, 1));
 
-    ASSERT_EQ(68, t_serializable_object_to_blob(sigs).size());
-    ASSERT_EQ(68, get_object_blobsize(sigs));
+    ASSERT_EQ(71, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(71, get_object_blobsize(sigs));
   }
 
   {
-    // 128 gateway_sig / eddsa_signature
-    // v(128) + 128 * (1 + v(0) + 1 + (32 + 32)) = 8578
+    // 128 gateway_sig / 1 eddsa_signature
+    // v(128) + 128 * (1 + v(0) + v(1) + 1 * (v(0) + 1 + 1 + (32 + 32))) = 8962
     sigs.clear();
-    gateway_sig gws{};
-    crypto::eddsa_signature sig{};
-    gws.s = sig;
     for(size_t i = 0; i < 128; ++i)
-      sigs.push_back(gws);
+      sigs.push_back(make_gw_sig(crypto::eddsa_signature{}, 1));
 
-    ASSERT_EQ(8578, t_serializable_object_to_blob(sigs).size());
-    ASSERT_EQ(8578, get_object_blobsize(sigs));
+    ASSERT_EQ(8962, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(8962, get_object_blobsize(sigs));
+  }
+
+  {
+    // 1 gateway_sig / 1 slh_dsa_signature
+    // v(1) + 1 * (1 + v(0) + v(1) + 1 * (v(0) + 1 + 1 + 7856)) = 7863
+    sigs.clear();
+    sigs.push_back(make_gw_sig(crypto::slh_dsa_signature{}, 1));
+
+    ASSERT_EQ(7863, t_serializable_object_to_blob(sigs).size());
+    ASSERT_EQ(7863, get_object_blobsize(sigs));
   }
 
 }

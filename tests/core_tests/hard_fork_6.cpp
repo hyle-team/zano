@@ -1227,7 +1227,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = m_gw_addr1_view.pub;
   gwdo_reg.descriptor.meta_info = "gw_addr1";
-  gwdo_reg.descriptor.owner_key = m_gw_addr1_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr1_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_3, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_3, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_4, blk_3, miner_acc, tx_3);
@@ -1237,7 +1237,7 @@ bool hard_fork_6_full_gw_tx_test::generate(std::vector<test_event_entry>& events
 
   gwdo_reg.view_pub_key = m_gw_addr2_view.pub;
   gwdo_reg.descriptor.meta_info = "gw_addr2";
-  gwdo_reg.descriptor.owner_key = m_gw_addr2_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr2_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_4, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_4, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_5, blk_4, miner_acc, tx_4);
@@ -1957,7 +1957,7 @@ bool hard_fork_6_gw_incompatible_with_mode_separate::generate(std::vector<test_e
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = gw_view.pub;
   gwdo_reg.descriptor.meta_info = "it's giving unencrypted balance vibes";
-  gwdo_reg.descriptor.owner_key = gw_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, gw_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_reg, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_0r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_1, blk_0r, miner_acc, tx_reg);
@@ -2268,7 +2268,7 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = m_gw_addr_view.pub;
   gwdo_reg.descriptor.meta_info = "prevention-reversal asymmetry is the direct dynamical consequence of hysteresis";
-  gwdo_reg.descriptor.owner_key = m_gw_addr_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, m_gw_addr_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_3, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_2r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2r, miner_acc, tx_3);
@@ -2753,7 +2753,7 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   gateway_address_descriptor_operation gwdo{};
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = gw_addr_view.pub;
-  gwdo_reg.descriptor.owner_key = gw_addr_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, gw_addr_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_1, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_1r, std::vector<extra_v>({ gwdo }), empty_attachment);
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
@@ -2862,7 +2862,7 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   const keypair gw_addr_2_view = keypair::generate();
   gateway_address_descriptor_operation_register gwdo_reg_2{};
   gwdo_reg_2.view_pub_key = gw_addr_2_view.pub;
-  gwdo_reg_2.descriptor.owner_key = keypair::generate().pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg_2.descriptor, keypair::generate().pub));
   gwdo.operation = gwdo_reg_2;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_5, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_8a, std::vector<extra_v>({ gwdo }), empty_attachment);
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
@@ -2973,12 +2973,12 @@ bool hard_fork_8_gw_input_composition::generate(std::vector<test_event_entry>& e
   gateway_address_descriptor_operation gwdo{};
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = gw_1_view.pub;
-  gwdo_reg.descriptor.owner_key = gw_1_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, gw_1_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_1, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_2r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2r, miner_acc, tx_1);
   gwdo_reg.view_pub_key = gw_2_view.pub;
-  gwdo_reg.descriptor.owner_key = gw_2_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, gw_2_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_2, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_3, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_4, blk_3, miner_acc, tx_2);
@@ -3207,12 +3207,12 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
   gateway_address_descriptor_operation gwdo{};
   gateway_address_descriptor_operation_register gwdo_reg{};
   gwdo_reg.view_pub_key = gw_1_view.pub;
-  gwdo_reg.descriptor.owner_key = gw_1_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, gw_1_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_1, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_0r, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_1, blk_0r, miner_acc, tx_1);
   gwdo_reg.view_pub_key = gw_2_view.pub;
-  gwdo_reg.descriptor.owner_key = gw_2_spend.pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, gw_2_spend.pub));
   gwdo.operation = gwdo_reg;
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_2, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_1, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_2, blk_1, miner_acc, tx_2);
@@ -3392,6 +3392,207 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
   const uint64_t transfers_count = accepted_txs.size();
   check_gw_balances(gw_1_native_balance - transfers_count * TESTS_DEFAULT_FEE, gw_1_asset_balance - transfers_count * transfer_amount, transfers_count * transfer_amount);
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
+
+bool hard_fork_6_gw_multisig::generate(std::vector<test_event_entry>& events) const
+{
+  // Test idea: a 2-of-3 gw address (owner keys: #0 Schnorr, #1 ETH, #2 SLH-DSA) is spent and updated by any 2 of its owners, and only so
+  // case | tx                                                              | expected
+  // -----+-----------------------------------------------------------------+---------------------------
+  // R1   | register a descriptor without an SLH-DSA owner key              | reject: pool, block
+  // R2   | register a descriptor with the same owner key twice             | reject: pool, block
+  // S1   | spend signed by #0                                              | reject: pool, block
+  // S2   | spend signed by #2, #0                                          | reject: pool, block
+  // S3   | spend signed by #0, #0                                          | reject: pool, block
+  // S4   | spend signed by #0, #3                                          | reject: pool, block
+  // S5   | spend signed by a non-owner as #0, and #1                       | reject: pool, block
+  // S6   | spend signed by #1, #2                                          | accept
+  // S7   | spend signed by #0, #1                                          | accept
+  // U1   | update to 1-of-2 (new Schnorr #0, SLH-DSA #1), proof by #0      | reject: pool, block
+  // U2   | the same update, proof by #0, #2                                | accept
+  // S8   | spend signed by the previous #0, #1                             | reject: pool, block
+  // S9   | spend signed by the new #0                                      | accept
+
+  bool r = false;
+  uint64_t ts = test_core_time::get_time();
+  m_accounts.resize(TOTAL_ACCS_COUNT);
+  account_base& miner_acc = m_accounts[MINER_ACC_IDX]; miner_acc.generate(); miner_acc.set_createtime(ts);
+
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_acc, ts);
+  DO_CALLBACK(events, "configure_core"); // default configure_core callback will initialize core runtime config with m_hardforks
+  REWIND_BLOCKS_N(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 1);
+
+  const keypair gw_view = keypair::generate();
+  const keypair owner_0 = keypair::generate();
+  crypto::eth_secret_key owner_1_sec{};
+  crypto::eth_public_key owner_1_pub{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_eth_key_pair(owner_1_sec, owner_1_pub));
+  crypto::slh_dsa_secret_key owner_2_sec{};
+  crypto::slh_dsa_public_key owner_2_pub{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_slh_dsa_keypair(owner_2_sec, owner_2_pub));
+  const gw_owner_signer signer_0{ 0, owner_0.sec };
+  const gw_owner_signer signer_1{ 1, owner_1_sec };
+  const gw_owner_signer signer_2{ 2, owner_2_sec };
+
+  auto play_rejected_tx = [&](const transaction& tx, const block& top_block) {
+    DO_CALLBACK(events, "mark_invalid_tx");
+    ADD_CUSTOM_EVENT(events, tx);
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+    ADD_CUSTOM_EVENT(events, tx);
+    DO_CALLBACK(events, "mark_invalid_block");
+    MAKE_NEXT_BLOCK_TX_LIST(events, blk_rejected, top_block, miner_acc, std::list<transaction>({ tx }));
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+    DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(top_block));
+  };
+
+  auto construct_gw_register_tx = [&](const gateway_address_descriptor_base& descriptor, transaction& tx) -> bool {
+    gateway_address_descriptor_operation_register gwdo_reg{};
+    gwdo_reg.view_pub_key = gw_view.pub;
+    gwdo_reg.descriptor = descriptor;
+    gateway_address_descriptor_operation gwdo{};
+    gwdo.operation = gwdo_reg;
+    CHECK_AND_ASSERT_MES(construct_tx_to_key(generator.get_hardforks(), events, tx, blk_0r, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, 0,
+      generator.last_tx_generated_secret_key, CURRENCY_TO_KEY_OUT_RELAXED, std::vector<extra_v>({ gwdo }), empty_attachment), false, "construct_tx_to_key failed");
+    return true;
+  };
+
+  gateway_address_descriptor_base gadb{};
+  gadb.minimum_sigs = 1;
+  transaction tx{};
+
+  // R1
+  gadb.owner_keys = { owner_0.pub, keypair::generate().pub };
+  CHECK_AND_ASSERT_TRUE(construct_gw_register_tx(gadb, tx));
+  play_rejected_tx(tx, blk_0r);
+
+  // R2
+  gadb.owner_keys = { owner_0.pub, owner_0.pub, owner_2_pub };
+  CHECK_AND_ASSERT_TRUE(construct_gw_register_tx(gadb, tx));
+  play_rejected_tx(tx, blk_0r);
+
+  gadb.owner_keys = { owner_0.pub, owner_1_pub, owner_2_pub };
+  gadb.minimum_sigs = 2;
+  transaction tx_reg{};
+  CHECK_AND_ASSERT_TRUE(construct_gw_register_tx(gadb, tx_reg));
+  ADD_CUSTOM_EVENT(events, tx_reg);
+  MAKE_NEXT_BLOCK_TX1(events, blk_1, blk_0r, miner_acc, tx_reg);
+
+  uint64_t gw_balance = MK_TEST_COINS(10);
+  std::vector<tx_destination_entry> fund_destinations;
+  fund_destinations.emplace_back(gw_balance, gw_view.pub);
+  transaction tx_fund{};
+  r = construct_tx_to_key(m_hardforks, events, tx_fund, blk_1, miner_acc, fund_destinations);
+  CHECK_AND_ASSERT_MES(r, false, "construct_tx_to_key failed");
+  ADD_CUSTOM_EVENT(events, tx_fund);
+  MAKE_NEXT_BLOCK_TX1(events, blk_2, blk_1, miner_acc, tx_fund);
+  DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_view.pub, gw_balance }));
+
+  // gw-only self-transfer: the whole native balance of the gw address goes back to it, minus the fee
+  uint64_t gw_nonce = CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER;
+  auto construct_gw_spend_tx = [&](const block& top_block, const std::vector<extra_v>& extra, transaction& tx, crypto::secret_key& tx_key) -> bool {
+    tx_source_entry tse{};
+    tse.gateway_origin = gw_view.pub;
+    tse.asset_id = native_coin_asset_id;
+    tse.amount = gw_balance;
+    tse.nonce = gw_nonce;
+    std::vector<tx_destination_entry> destinations;
+    destinations.emplace_back(gw_balance - TESTS_DEFAULT_FEE, gw_view.pub);
+    size_t tx_hardfork_id{};
+    uint64_t tx_version = get_tx_version_and_hardfork_id(get_block_height(top_block) + 1, m_hardforks, tx_hardfork_id);
+    CHECK_AND_ASSERT_MES(construct_tx(account_keys{}, std::vector<tx_source_entry>({ tse }), destinations, extra, empty_attachment, tx, tx_version, tx_hardfork_id, tx_key, 0), false, "construct_tx failed");
+    return true;
+  };
+
+  auto make_gw_spend_tx = [&](const block& top_block, const std::vector<gw_owner_signer>& signers, transaction& tx) -> bool {
+    crypto::secret_key tx_key{};
+    CHECK_AND_ASSERT_TRUE(construct_gw_spend_tx(top_block, empty_extra, tx, tx_key));
+    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx_multisig(tx, tx_key, signers));
+    return true;
+  };
+
+  auto play_accepted_tx = [&](const transaction& tx) {
+    ADD_CUSTOM_EVENT(events, tx);
+    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+    gw_balance -= TESTS_DEFAULT_FEE;
+    ++gw_nonce;
+  };
+
+  // S1
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_2, { signer_0 }, tx));
+  play_rejected_tx(tx, blk_2);
+
+  // S2
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_2, { signer_2, signer_0 }, tx));
+  play_rejected_tx(tx, blk_2);
+
+  // S3
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_2, { signer_0, signer_0 }, tx));
+  play_rejected_tx(tx, blk_2);
+
+  // S4
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_2, { signer_0, gw_owner_signer{ 3, keypair::generate().sec } }, tx));
+  play_rejected_tx(tx, blk_2);
+
+  // S5
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_2, { gw_owner_signer{ 0, keypair::generate().sec }, signer_1 }, tx));
+  play_rejected_tx(tx, blk_2);
+
+  // S6
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_2, { signer_1, signer_2 }, tx));
+  play_accepted_tx(tx);
+  MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2, miner_acc, tx);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+  DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_view.pub, gw_balance }));
+
+  // S7
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_3, { signer_0, signer_1 }, tx));
+  play_accepted_tx(tx);
+  MAKE_NEXT_BLOCK_TX1(events, blk_4, blk_3, miner_acc, tx);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+  DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_view.pub, gw_balance }));
+
+  const keypair owner_0_new = keypair::generate();
+  gateway_address_descriptor_operation_update gwdo_upd{};
+  gwdo_upd.address_id = gw_view.pub;
+  gwdo_upd.descriptor.owner_keys = { owner_0_new.pub, owner_2_pub };
+  gwdo_upd.descriptor.minimum_sigs = 1;
+  gateway_address_descriptor_operation gwdo{};
+  gwdo.operation = gwdo_upd;
+
+  auto make_gw_update_tx = [&](const std::vector<gw_owner_signer>& ownership_signers, transaction& tx) -> bool {
+    crypto::secret_key tx_key{};
+    CHECK_AND_ASSERT_TRUE(construct_gw_spend_tx(blk_4, std::vector<extra_v>({ gwdo }), tx, tx_key));
+    CHECK_AND_ASSERT_TRUE(add_gw_ownership_proof(tx, ownership_signers));
+    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx_multisig(tx, tx_key, { signer_0, signer_1 }));
+    return true;
+  };
+
+  // U1
+  CHECK_AND_ASSERT_TRUE(make_gw_update_tx({ signer_0 }, tx));
+  play_rejected_tx(tx, blk_4);
+
+  // U2
+  CHECK_AND_ASSERT_TRUE(make_gw_update_tx({ signer_0, signer_2 }, tx));
+  play_accepted_tx(tx);
+  MAKE_NEXT_BLOCK_TX1(events, blk_5, blk_4, miner_acc, tx);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+  DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_view.pub, gw_balance }));
+
+  // S8
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_5, { signer_0, signer_1 }, tx));
+  play_rejected_tx(tx, blk_5);
+
+  // S9
+  CHECK_AND_ASSERT_TRUE(make_gw_spend_tx(blk_5, { gw_owner_signer{ 0, owner_0_new.sec } }, tx));
+  play_accepted_tx(tx);
+  MAKE_NEXT_BLOCK_TX1(events, blk_6, blk_5, miner_acc, tx);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+  DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_view.pub, gw_balance }));
 
   return true;
 }

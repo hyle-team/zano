@@ -709,16 +709,52 @@ namespace currency
   bool gateway_descriptor_api_info::from_gateway_address_descriptor_base(const gateway_address_descriptor_base& gadb)
   {
     meta_info = gadb.meta_info;
-    VARIANT_SWITCH_BEGIN(gadb.owner_key);
-      VARIANT_CASE_CONST(crypto::public_key, owner_key)
-        opt_owner_custom_schnorr_pub_key = owner_key;
-      VARIANT_CASE_CONST(crypto::eth_public_key, owner_key)
-        opt_owner_ecdsa_pub_key = owner_key;
-      VARIANT_CASE_CONST(crypto::eddsa_public_key, owner_key)
-        opt_owner_eddsa_pub_key = owner_key;
-      VARIANT_CASE_OTHER();
+    
+    owner_pub_keys.clear();
+    for(const auto& gwok : gadb.owner_keys)
+    {
+      gateway_owner_pubkey_entry gope{};
+      VARIANT_SWITCH_BEGIN(gwok);
+        VARIANT_CASE_CONST(crypto::public_key, owner_key)
+          gope.opt_custom_schnorr_pub_key = owner_key;
+        VARIANT_CASE_CONST(crypto::eth_public_key, owner_key)
+          gope.opt_ecdsa_pub_key = owner_key;
+        VARIANT_CASE_CONST(crypto::eddsa_public_key, owner_key)
+          gope.opt_eddsa_pub_key = owner_key;
+        VARIANT_CASE_CONST(crypto::slh_dsa_public_key, owner_key)
+          gope.opt_slh_dsa_pub_key = owner_key;
+        VARIANT_CASE_OTHER();
+          owner_pub_keys.clear();
+          return false;
+      VARIANT_SWITCH_END();
+      owner_pub_keys.push_back(std::move(gope));
+    }
+
+    minimum_sigs = gadb.minimum_sigs;
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  bool gateway_descriptor_api_info::to_gateway_address_descriptor_base(gateway_address_descriptor_base& gadb) const
+  {
+    gadb = gateway_address_descriptor_base{};
+    gadb.meta_info = meta_info;
+    gadb.minimum_sigs = minimum_sigs;
+    for(size_t i = 0; i < owner_pub_keys.size(); ++i)
+    {
+      const gateway_owner_pubkey_entry& gope = owner_pub_keys[i];
+      size_t keys_before = gadb.owner_keys.size();
+      if (gope.opt_custom_schnorr_pub_key)
+        gadb.owner_keys.push_back(gope.opt_custom_schnorr_pub_key.value());
+      if (gope.opt_eddsa_pub_key)
+        gadb.owner_keys.push_back(gope.opt_eddsa_pub_key.value());
+      if (gope.opt_ecdsa_pub_key)
+        gadb.owner_keys.push_back(gope.opt_ecdsa_pub_key.value());
+      if (gope.opt_slh_dsa_pub_key)
+        gadb.owner_keys.push_back(gope.opt_slh_dsa_pub_key.value());
+
+      if (gadb.owner_keys.size() != keys_before + 1)
         return false;
-    VARIANT_SWITCH_END();
+    }
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
@@ -1039,6 +1075,35 @@ namespace currency
     return true;
   }
   //------------------------------------------------------------------------------------------------------------------------------
+  template<typename res_type_t>
+  bool gateway_rpc_ms_entries_to_multisig(const std::vector<gateway_multisig_entry>& rpc_ms, std::vector<gateway_owner_multisig_item>& multisig, res_type_t& res)
+  {
+    multisig.clear();
+    for(size_t i = 0; i < rpc_ms.size(); ++i)
+    {
+      size_t sigs = 0;
+      gateway_owner_multisig_item gomi{};
+      gomi.pk_index = rpc_ms[i].pk_index;
+      if (rpc_ms[i].opt_custom_schnorr_signature)
+        gomi.sig = rpc_ms[i].opt_custom_schnorr_signature.value(), ++sigs;
+      if (rpc_ms[i].opt_ecdsa_signature)
+        gomi.sig = rpc_ms[i].opt_ecdsa_signature.value(), ++sigs;
+      if (rpc_ms[i].opt_eddsa_signature)
+        gomi.sig = rpc_ms[i].opt_eddsa_signature.value(), ++sigs;
+      if (rpc_ms[i].opt_slh_dsa_signature)
+        gomi.sig = rpc_ms[i].opt_slh_dsa_signature.value(), ++sigs;
+
+      if (sigs != 1)
+      {
+        res.status = API_RETURN_CODE_BAD_ARG;
+        res.status_error = std::string("multisig element #") + epst::num_to_string_fast(i) + ": expected exactly one signature";
+        return false;
+      }
+      multisig.push_back(std::move(gomi));
+    }
+    return true;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
   bool core_rpc_server::on_gateway_sign_transfer(const COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request& req, COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response& res, connection_context& cntx)
   {
     CHECK_CORE_READY();
@@ -1063,54 +1128,44 @@ namespace currency
     crypto::hash tx_id = get_transaction_hash(tx);
     if(tx_id != req.tx_id)
     {
-      LOG_ERROR("Transaction hash mismatch in on_gateway_sign_transfer: " << tx_id << " != " << req.tx_id);
       res.status = API_RETURN_CODE_BAD_ARG;
       res.status_error = "Transaction hash mismatch";
       return true;
     }
 
-    size_t gw_sig_count = 0;
-    gateway_signature_v gw_sig;
-    if(req.opt_ecdsa_signature)
-    {
-      gw_sig = req.opt_ecdsa_signature.value();
-      gw_sig_count++;
-    }
-    if(req.opt_custom_schnorr_signature)
-    {
-      gw_sig = req.opt_custom_schnorr_signature.value();
-      gw_sig_count++;
-    }
-    if(req.opt_eddsa_signature)
-    {
-      gw_sig = req.opt_eddsa_signature.value();
-      gw_sig_count++;
-    }
-
-    if(gw_sig_count != 1)
-    {
-      LOG_ERROR("Expected exactly one gateway signature in on_gateway_sign_transfer, got: " << gw_sig_count);
-      res.status = API_RETURN_CODE_BAD_ARG;
-      res.status_error = "Expected exactly one signature";
-      return true;
-    }
-
     if (count_type_in_variant_container<gateway_address_descriptor_operation>(tx.extra) != 0 ||
-        count_type_in_variant_container<asset_descriptor_operation>(tx.extra) != 0 ||
-        count_type_in_variant_container<extra_alias_entry>(tx.extra) != 0 ||
-        count_type_in_variant_container<gateway_address_ownership_proof>(tx.proofs) != 0)
+      count_type_in_variant_container<asset_descriptor_operation>(tx.extra) != 0 ||
+      count_type_in_variant_container<extra_alias_entry>(tx.extra) != 0 ||
+      count_type_in_variant_container<gateway_address_ownership_proof>(tx.proofs) != 0)
     {
       res.status = API_RETURN_CODE_BAD_ARG;
       res.status_error = "gateway_sign_transfer accepts regular gateway transfers only";
       return true;
     }
 
+    if (req.multisig.size() > UINT8_MAX)
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Multisig has too many elements";
+      return true;
+    }
+
+    std::vector<gateway_owner_multisig_item> gw_multisig;
+
+    if (!gateway_rpc_ms_entries_to_multisig(req.multisig, gw_multisig, res))
+      return true; // res is already populated
+
+    bool first_gw_sig = true;
     for(auto& sig : tx.signatures)
     {
       if (sig.type() == typeid(gateway_sig))
       {
-        gateway_sig& gw_sig_in_tx = boost::get<gateway_sig>(sig);
-        gw_sig_in_tx.s = gw_sig;
+        if (first_gw_sig)
+        {
+          gateway_sig& gw_sig_in_tx = boost::get<gateway_sig>(sig);
+          gw_sig_in_tx.multisig = gw_multisig;
+          first_gw_sig = false; // populate only the first gw signature, the rest of them will be empty, meaning that all other gw inputs are for the same gw address and already authorized
+        }
       }
       else
       {
@@ -1123,9 +1178,8 @@ namespace currency
     }
 
     gateway_address_id_type gateway_id = null_pkey;
-    gateway_owner_key_v owner_key;
     std::string validation_error;
-    if (!gateway_rpc_validation::validate_input_signatures(tx, tx_id, m_core.get_blockchain_storage(), gateway_id, owner_key, validation_error))
+    if (!gateway_rpc_validation::validate_input_signatures(tx, tx_id, m_core.get_blockchain_storage(), gateway_id, validation_error))
     {
       res.status = API_RETURN_CODE_BAD_ARG;
       res.status_error = validation_error;
@@ -1165,21 +1219,6 @@ namespace currency
       return true;
     }
 
-    size_t count_keys = 0;
-    if (req.new_descriptor_info.opt_owner_custom_schnorr_pub_key)
-      count_keys++;
-    if (req.new_descriptor_info.opt_owner_eddsa_pub_key)
-      count_keys++;
-    if (req.new_descriptor_info.opt_owner_ecdsa_pub_key)
-      count_keys++;
-
-    if (count_keys != 1)
-    {
-      res.status = API_RETURN_CODE_BAD_ARG;
-      res.status_error = "Expected exactly one owner key (ecdsa, eddsa, or custom schnorr)";
-      return true;
-    }
-
     auto addr_data_ptr = m_core.get_blockchain_storage().get_gateway_address_info(req.address_id);
     if (!addr_data_ptr)
     {
@@ -1214,18 +1253,32 @@ namespace currency
     gateway_address_descriptor_operation_update gao_upd{};
     gao_upd.address_id = req.address_id;
     gao_upd.descriptor.meta_info = req.new_descriptor_info.meta_info;
+    gao_upd.descriptor.minimum_sigs = req.new_descriptor_info.minimum_sigs;
+    for(size_t i = 0; i < req.new_descriptor_info.owner_pub_keys.size(); ++i)
+    {
+      const gateway_owner_pubkey_entry& gope = req.new_descriptor_info.owner_pub_keys[i];
+      size_t keys_before = gao_upd.descriptor.owner_keys.size();
+      if (gope.opt_custom_schnorr_pub_key)
+        gao_upd.descriptor.owner_keys.push_back(gope.opt_custom_schnorr_pub_key.value());
+      if (gope.opt_eddsa_pub_key)
+        gao_upd.descriptor.owner_keys.push_back(gope.opt_eddsa_pub_key.value());
+      if (gope.opt_ecdsa_pub_key)
+        gao_upd.descriptor.owner_keys.push_back(gope.opt_ecdsa_pub_key.value());
+      if (gope.opt_slh_dsa_pub_key)
+        gao_upd.descriptor.owner_keys.push_back(gope.opt_slh_dsa_pub_key.value());
 
-    if (req.new_descriptor_info.opt_owner_custom_schnorr_pub_key)
-      gao_upd.descriptor.owner_key = req.new_descriptor_info.opt_owner_custom_schnorr_pub_key.value();
-    else if (req.new_descriptor_info.opt_owner_eddsa_pub_key)
-      gao_upd.descriptor.owner_key = req.new_descriptor_info.opt_owner_eddsa_pub_key.value();
-    else if (req.new_descriptor_info.opt_owner_ecdsa_pub_key)
-      gao_upd.descriptor.owner_key = req.new_descriptor_info.opt_owner_ecdsa_pub_key.value();
+      if (gao_upd.descriptor.owner_keys.size() != keys_before + 1)
+      {
+        res.status = API_RETURN_CODE_BAD_ARG;
+        res.status_error = "Expected exactly one owner key (ECDSA, EdDSA, SLH-DSA or custom Schnorr) for each owner_pub_keys element";
+        return true;
+      }
+    }
 
-    if (!validate_gateway_descriptor_base_limits(gao_upd.descriptor))
+    if (!validate_gateway_descriptor_base(gao_upd.descriptor))
     {
       res.status = API_RETURN_CODE_BAD_ARG;
-      res.status_error = "New gateway descriptor does not satisfy the current limits";
+      res.status_error = "New gateway descriptor does not satisfy the current rules";
       return true;
     }
 
@@ -1333,73 +1386,6 @@ namespace currency
       return true;
     }
 
-    size_t sig_count = 0;
-    gateway_signature_v gw_sig;
-    gateway_owner_signature_v ownership_sig;
-    if (req.opt_transfer_ecdsa_signature)
-    {
-      if (!req.opt_ownership_ecdsa_signature)
-      {
-        LOG_ERROR("on_gateway_submit_owner_change: transfer is ecdsa, ownership must be ecdsa too");
-        res.status = API_RETURN_CODE_BAD_ARG;
-        res.status_error = "Ownership signature type does not match transfer signature type (expected ecdsa)";
-        return true;
-      }
-      gw_sig = req.opt_transfer_ecdsa_signature.value();
-      ownership_sig = req.opt_ownership_ecdsa_signature.value();
-      sig_count++;
-    }
-    if (req.opt_transfer_custom_schnorr_signature)
-    {
-      if (!req.opt_ownership_custom_schnorr_signature)
-      {
-        LOG_ERROR("on_gateway_submit_owner_change: transfer is custom schnorr, ownership must be custom schnorr too");
-        res.status = API_RETURN_CODE_BAD_ARG;
-        res.status_error = "Ownership signature type does not match transfer signature type (expected custom schnorr)";
-        return true;
-      }
-      gw_sig = req.opt_transfer_custom_schnorr_signature.value();
-      ownership_sig = req.opt_ownership_custom_schnorr_signature.value();
-      sig_count++;
-    }
-    if (req.opt_transfer_eddsa_signature)
-    {
-      if (!req.opt_ownership_eddsa_signature)
-      {
-        LOG_ERROR("on_gateway_submit_owner_change: transfer is eddsa, ownership must be eddsa too");
-        res.status = API_RETURN_CODE_BAD_ARG;
-        res.status_error = "Ownership signature type does not match transfer signature type (expected eddsa)";
-        return true;
-      }
-      gw_sig = req.opt_transfer_eddsa_signature.value();
-      ownership_sig = req.opt_ownership_eddsa_signature.value();
-      sig_count++;
-    }
-
-    if (sig_count != 1)
-    {
-      LOG_ERROR("Expected exactly one transfer signature in on_gateway_submit_owner_change, got: " << sig_count);
-      res.status = API_RETURN_CODE_BAD_ARG;
-      res.status_error = "Expected exactly one transfer signature";
-      return true;
-    }
-
-    size_t ownership_sig_count = 0;
-    if (req.opt_ownership_ecdsa_signature)
-      ownership_sig_count++;
-    if (req.opt_ownership_custom_schnorr_signature)
-      ownership_sig_count++;
-    if (req.opt_ownership_eddsa_signature)
-      ownership_sig_count++;
-
-    if (ownership_sig_count != 1)
-    {
-      LOG_ERROR("Expected exactly one ownership signature in on_gateway_submit_owner_change, got: " << ownership_sig_count);
-      res.status = API_RETURN_CODE_BAD_ARG;
-      res.status_error = "Expected exactly one ownership signature";
-      return true;
-    }
-
     if (tx.vin.size() != 1 || tx.vin.front().type() != typeid(txin_gateway) || boost::get<txin_gateway>(tx.vin.front()).asset_id != native_coin_asset_id_1div8)
     {
       res.status = API_RETURN_CODE_BAD_ARG;
@@ -1422,20 +1408,35 @@ namespace currency
         descriptor_operation.operation.type() != typeid(gateway_address_descriptor_operation_update))
     {
       res.status = API_RETURN_CODE_BAD_ARG;
-      res.status_error = "Transaction does not contain a gateway owner update";
+      res.status_error = "Transaction does not contain a gateway owner update operation in extra";
       return true;
     }
 
+    std::vector<gateway_owner_multisig_item> transfer_multisig;
+    std::vector<gateway_owner_multisig_item> owner_change_multisig;
+
+    if (!gateway_rpc_ms_entries_to_multisig(req.transfer_multisig, transfer_multisig, res))
+      return true; // res is already populated
+
+    if (!gateway_rpc_ms_entries_to_multisig(req.owner_change_multisig, owner_change_multisig, res))
+      return true; // res is already populated
+
     // apply gateway input signatures (for fee)
-    for (auto& sig : tx.signatures)
+    bool first_gw_sig = true;
+    for(auto& sig : tx.signatures)
     {
       if (sig.type() == typeid(gateway_sig))
       {
-        gateway_sig& gw_sig_in_tx = boost::get<gateway_sig>(sig);
-        gw_sig_in_tx.s = gw_sig;
+        if (first_gw_sig)
+        {
+          gateway_sig& gw_sig_in_tx = boost::get<gateway_sig>(sig);
+          gw_sig_in_tx.multisig = transfer_multisig;
+          first_gw_sig = false; // populate only the first gw signature, the rest of them will be empty, meaning that all other gw inputs are for the same gw address and already authorized
+        }
       }
       else
       {
+        // Right now we assume that gateway-originated tx might have only gateway_inputs in it
         LOG_ERROR("Unexpected signature type in on_gateway_submit_owner_change");
         res.status = API_RETURN_CODE_BAD_ARG;
         res.status_error = "Unexpected signature type in transaction";
@@ -1444,9 +1445,8 @@ namespace currency
     }
 
     gateway_address_id_type gateway_id = null_pkey;
-    gateway_owner_key_v current_owner_key;
     std::string validation_error;
-    if (!gateway_rpc_validation::validate_input_signatures(tx, tx_id, m_core.get_blockchain_storage(), gateway_id, current_owner_key, validation_error))
+    if (!gateway_rpc_validation::validate_input_signatures(tx, tx_id, m_core.get_blockchain_storage(), gateway_id, validation_error))
     {
       res.status = API_RETURN_CODE_BAD_ARG;
       res.status_error = validation_error;
@@ -1454,10 +1454,10 @@ namespace currency
     }
 
     const gateway_address_descriptor_operation_update& owner_update = boost::get<gateway_address_descriptor_operation_update>(descriptor_operation.operation);
-    if (!validate_gateway_descriptor_base_limits(owner_update.descriptor))
+    if (!validate_gateway_descriptor_base(owner_update.descriptor))
     {
       res.status = API_RETURN_CODE_BAD_ARG;
-      res.status_error = "New gateway descriptor does not satisfy the current limits";
+      res.status_error = "New gateway descriptor does not satisfy the current rules";
       return true;
     }
     if (owner_update.address_id != gateway_id)
@@ -1467,8 +1467,16 @@ namespace currency
       return true;
     }
 
+    std::shared_ptr<const gateway_address_data> gateway_address_info = m_core.get_blockchain_storage().get_gateway_address_info(gateway_id);
+    if (!gateway_address_info || gateway_address_info->info_history.empty())
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "Cannot get gateway address info";
+      return true;
+    }
+
     const crypto::hash ownership_hash = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_id);
-    if (!gateway_rpc_validation::verify_owner_signature(ownership_hash, current_owner_key, ownership_sig))
+    if (!verify_gateway_multisig(ownership_hash, gateway_address_info->info_history.back(), owner_change_multisig))
     {
       res.status = API_RETURN_CODE_BAD_ARG;
       res.status_error = "Gateway ownership signature is not valid for the current owner key";
@@ -1477,7 +1485,7 @@ namespace currency
 
     // add ownership proof to tx.proofs
     gateway_address_ownership_proof gaoop{};
-    gaoop.sign = ownership_sig;
+    gaoop.multisig = owner_change_multisig;
     tx.proofs.push_back(gaoop);
 
     if(!generate_transacion_proofs_witness(tx, req.tx_secret_key))

@@ -384,7 +384,7 @@ namespace currency
 
     if (!from_core)
     {
-      if (tx.version > TRANSACTION_VERSION_PRE_HF4)
+      if (tx.version >= TRANSACTION_VERSION_POST_HF4)
       {
         TIME_MEASURE_START_PD(check_post_hf4_balance);
         r = check_tx_balance(tx, id);
@@ -416,6 +416,20 @@ namespace currency
             TIME_MEASURE_FINISH_PD(check_post_hf4_asprp);
           }
         }
+      }
+      if (tx.version >= TRANSACTION_VERSION_POST_HF5 && tx.hardfork_id >= ZANO_HARDFORK_06)
+      {
+        r = process_type_in_variant_container_and_make_sure_its_unique<gateway_address_descriptor_operation>(tx.extra, [&](const gateway_address_descriptor_operation& gado) -> bool {
+          if (!validate_gateway_descriptor_operation(gado))
+            return false;
+          if (!kept_by_block)
+          {
+            if (gado.operation.type() == typeid(gateway_address_descriptor_operation_update) && !m_blockchain.validate_gw_address_ownership(tx, id, boost::get<gateway_address_descriptor_operation_update>(gado.operation)))
+              return false;
+          }
+          return true;
+        }, true);
+        CHECK_AND_ASSERT_MES_CUSTOM(r, false, { tvc.m_verification_failed = true; }, "tx " << id << ": gateway operation is invalid");
       }
     }
 

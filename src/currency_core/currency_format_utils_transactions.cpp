@@ -523,15 +523,65 @@ namespace currency
     return true;
     CATCH_ENTRY_L0_RED(LOCATION_SS, false);
   }
+  //---------------------------------------------------------------
+  bool verify_gateway_multisig(const crypto::hash& m, const gateway_address_descriptor_base& gadb, const std::vector<gateway_owner_multisig_item>& multisig) noexcept
+  {
+    TRY_ENTRY()
+    bool r = false;
 
+    const size_t n = gadb.owner_keys.size();
+    const size_t k = multisig.size();
 
+    if (k == 0)
+      return false;
 
+    CHECK_AND_ASSERT_MES(k >= gadb.minimum_sigs, false, "gw multisig: k = " << k << "  <  min_sigs = " << (int)gadb.minimum_sigs);
 
+    uint8_t pk_index_prev = UINT8_MAX;
+    for(size_t i = 0; i < k; ++i)
+    {
+      const gateway_owner_multisig_item& msi = multisig[i];
+      CHECK_AND_ASSERT_MES(msi.pk_index < n, false, "gw multisig [" << i << "] OOB: msi.pk_index = " << (int)msi.pk_index << ", n = " << n);
+      // msi.pk_index should be monotonically increasing sequence
+      CHECK_AND_ASSERT_MES(i == 0 || msi.pk_index > pk_index_prev, false, "gw multisig [" << i << "]: msi.pk_index = " << (int)msi.pk_index << ", pk_index_prev = " << (int)pk_index_prev);
+      pk_index_prev = msi.pk_index;
 
-
-
-
-
+      const gateway_owner_key_v& gw_owner_pk = gadb.owner_keys[msi.pk_index];
+      VARIANT_SWITCH_BEGIN(gw_owner_pk);
+      VARIANT_CASE_CONST(crypto::public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::generic_schnorr_sig_s), false, "gw multisig [" << i << "]: unexpected signature type: " << msi.sig.type().name() << ", expected: generic_schnorr_sig_s");
+        const crypto::generic_schnorr_sig_s& signature = boost::get<crypto::generic_schnorr_sig_s>(msi.sig);
+        r = crypto::verify_schnorr_sig(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_schnorr_sig failed");
+      }
+      VARIANT_CASE_CONST(crypto::eth_public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::eth_signature), false, "gw multisig [" << i << "]: unexpected signature type: " << msi.sig.type().name() << ", expected: eth_signature");
+        const crypto::eth_signature& signature = boost::get<crypto::eth_signature>(msi.sig);
+        r = crypto::verify_eth_signature(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_eth_signature failed");
+      }
+      VARIANT_CASE_CONST(crypto::eddsa_public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::eddsa_signature), false, "gw multisig [" << i << "]: unexpected signature type (" << msi.sig.type().name() << ", expected: eddsa_signature");
+        const crypto::eddsa_signature& signature = boost::get<crypto::eddsa_signature>(msi.sig);
+        r = crypto::verify_eddsa_signature(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_eddsa_signature failed");
+      }
+      VARIANT_CASE_CONST(crypto::slh_dsa_public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::slh_dsa_signature), false, "gw multisig [" << i << "]: unexpected signature type (" << msi.sig.type().name() << ", expected: slh_dsa_signature");
+        const crypto::slh_dsa_signature& signature = boost::get<crypto::slh_dsa_signature>(msi.sig);
+        r = crypto::verify_slh_dsa_signature(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_slh_dsa_signature failed");
+      }
+      VARIANT_CASE_THROW_ON_OTHER();
+      VARIANT_SWITCH_END();
+    }
+    return true;
+    CATCH_ENTRY_L0_RED(LOCATION_SS, false);
+  }
   //---------------------------------------------------------------
   account_public_address get_crypt_address_from_destinations(const account_keys& sender_account_keys, const std::vector<tx_destination_entry>& destinations)
   {

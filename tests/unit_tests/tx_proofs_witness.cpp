@@ -64,8 +64,10 @@ namespace
 
     tx.attachment.push_back(std::string("attachment"));
 
+    gateway_owner_multisig_item msi{};
+    msi.sig = random_sig();
     gateway_sig gs{};
-    gs.s = random_sig();
+    gs.multisig.push_back(msi);
     tx.signatures.push_back(gs);
 
     zc_tx_pub_key_proof pk_proof{};
@@ -100,7 +102,7 @@ namespace
       { "vout",               [](transaction& tx) { boost::get<tx_out_zarcanum>(tx.vout[0]).encrypted_amount += 1; } },
       { "attachment",         [](transaction& tx) { boost::get<std::string>(tx.attachment[0]) += "x"; } },
       { "attachment removed", [](transaction& tx) { tx.attachment.clear(); } },
-      { "signature",          [](transaction& tx) { boost::get<gateway_sig>(tx.signatures[0]).s = random_sig(); } },
+      { "signature",          [](transaction& tx) { boost::get<gateway_sig>(tx.signatures[0]).multisig[0].sig = random_sig(); } },
       { "signature added",    [](transaction& tx) { tx.signatures.push_back(void_sig{}); } },
       { "signature removed",  [](transaction& tx) { tx.signatures.clear(); } },
       { "proof",              [](transaction& tx) { boost::get<zc_tx_pub_key_proof>(tx.proofs[0]).ss = random_sig(); } },

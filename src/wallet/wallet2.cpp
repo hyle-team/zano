@@ -6286,30 +6286,12 @@ void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGI
   gateway_address_descriptor_operation_register operation_register = {};
   gateway_address_descriptor_operation gateway_operation = {};
 
-  size_t count_keys = 0;
-  if(req.descriptor_info.opt_owner_custom_schnorr_pub_key)
-    count_keys++;
-  if(req.descriptor_info.opt_owner_eddsa_pub_key)
-    count_keys++;
-  if(req.descriptor_info.opt_owner_ecdsa_pub_key)
-    count_keys++;
+  bool r = req.descriptor_info.to_gateway_address_descriptor_base(operation_register.descriptor);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "invalid operation descriptor provided");
 
-  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(count_keys == 1, "Exactly one owner public key must be provided");
+  r = validate_gateway_descriptor_base(operation_register.descriptor);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "gateway descriptor is invalid");
 
-  if(req.descriptor_info.opt_owner_custom_schnorr_pub_key)
-  {
-    operation_register.descriptor.owner_key = req.descriptor_info.opt_owner_custom_schnorr_pub_key.value();
-  }
-  else if(req.descriptor_info.opt_owner_eddsa_pub_key)
-  {
-    operation_register.descriptor.owner_key = req.descriptor_info.opt_owner_eddsa_pub_key.value();
-  }
-  else if(req.descriptor_info.opt_owner_ecdsa_pub_key)
-  {
-    operation_register.descriptor.owner_key = req.descriptor_info.opt_owner_ecdsa_pub_key.value();
-  }
-
-  operation_register.descriptor.meta_info = req.descriptor_info.meta_info;
   operation_register.view_pub_key = req.view_pub_key;
   gateway_operation.operation = operation_register;
 

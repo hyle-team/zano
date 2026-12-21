@@ -555,7 +555,131 @@ bool invoke_text_json_for_core(currency::core& c, const std::string& method_name
 
 //---------------------------------------------------------------
 
-// callback: bool cb(const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -- should populate gw_spend_secret; returns true to actually sign with generic_schnorr_sig, false to skip
+inline bool generate_slh_dsa_pub_key(crypto::slh_dsa_public_key& pk)
+{
+  crypto::slh_dsa_secret_key sk{};
+  CHECK_AND_ASSERT_MES(crypto::generate_slh_dsa_keypair(sk, pk), false, "generate_slh_dsa_keypair failed");
+  return true;
+}
+
+// 1-of-2: owner_pk alone signs; the SLH-DSA key is there only because a gw descriptor must have one
+inline bool set_gw_descriptor_single_owner(currency::gateway_address_descriptor_base& gadb, const crypto::public_key& owner_pk)
+{
+  crypto::slh_dsa_public_key slh_pk{};
+  CHECK_AND_ASSERT_TRUE(generate_slh_dsa_pub_key(slh_pk));
+  gadb.owner_keys = { owner_pk, slh_pk };
+  gadb.minimum_sigs = 1;
+  return true;
+}
+
+inline currency::gateway_owner_pubkey_entry make_gw_owner_pubkey_entry(const crypto::public_key& pk)       { currency::gateway_owner_pubkey_entry e{}; e.opt_custom_schnorr_pub_key = pk; return e; }
+inline currency::gateway_owner_pubkey_entry make_gw_owner_pubkey_entry(const crypto::eth_public_key& pk)   { currency::gateway_owner_pubkey_entry e{}; e.opt_ecdsa_pub_key = pk; return e; }
+inline currency::gateway_owner_pubkey_entry make_gw_owner_pubkey_entry(const crypto::eddsa_public_key& pk) { currency::gateway_owner_pubkey_entry e{}; e.opt_eddsa_pub_key = pk; return e; }
+inline currency::gateway_owner_pubkey_entry make_gw_owner_pubkey_entry(const crypto::slh_dsa_public_key& pk) { currency::gateway_owner_pubkey_entry e{}; e.opt_slh_dsa_pub_key = pk; return e; }
+
+inline currency::gateway_multisig_entry make_gw_multisig_entry(uint8_t pk_index, const crypto::generic_schnorr_sig_s& sig) { currency::gateway_multisig_entry e{}; e.pk_index = pk_index; e.opt_custom_schnorr_signature = sig; return e; }
+inline currency::gateway_multisig_entry make_gw_multisig_entry(uint8_t pk_index, const crypto::eth_signature& sig)         { currency::gateway_multisig_entry e{}; e.pk_index = pk_index; e.opt_ecdsa_signature = sig; return e; }
+inline currency::gateway_multisig_entry make_gw_multisig_entry(uint8_t pk_index, const crypto::eddsa_signature& sig)       { currency::gateway_multisig_entry e{}; e.pk_index = pk_index; e.opt_eddsa_signature = sig; return e; }
+inline currency::gateway_multisig_entry make_gw_multisig_entry(uint8_t pk_index, const crypto::slh_dsa_signature& sig)     { currency::gateway_multisig_entry e{}; e.pk_index = pk_index; e.opt_slh_dsa_signature = sig; return e; }
+
+// RPC counterpart of set_gw_descriptor_single_owner
+template<typename pub_key_t>
+bool set_gw_descriptor_info_single_owner(currency::gateway_descriptor_api_info& gdai, const pub_key_t& owner_pk)
+{
+  crypto::slh_dsa_public_key slh_pk{};
+  CHECK_AND_ASSERT_TRUE(generate_slh_dsa_pub_key(slh_pk));
+  gdai.owner_pub_keys = { make_gw_owner_pubkey_entry(owner_pk), make_gw_owner_pubkey_entry(slh_pk) };
+  gdai.minimum_sigs = 1;
+  return true;
+}
+
+inline bool is_gw_descriptor_info_owners_equal(const currency::gateway_descriptor_api_info& a, const currency::gateway_descriptor_api_info& b)
+{
+  if (a.minimum_sigs != b.minimum_sigs || a.owner_pub_keys.size() != b.owner_pub_keys.size())
+    return false;
+  for(size_t i = 0; i < a.owner_pub_keys.size(); ++i)
+  {
+    const currency::gateway_owner_pubkey_entry& x = a.owner_pub_keys[i];
+    const currency::gateway_owner_pubkey_entry& y = b.owner_pub_keys[i];
+    if (x.opt_custom_schnorr_pub_key != y.opt_custom_schnorr_pub_key || x.opt_ecdsa_pub_key != y.opt_ecdsa_pub_key ||
+        x.opt_eddsa_pub_key != y.opt_eddsa_pub_key || x.opt_slh_dsa_pub_key != y.opt_slh_dsa_pub_key)
+      return false;
+  }
+  return true;
+}
+
+//---------------------------------------------------------------
+
+typedef boost::variant<crypto::secret_key, crypto::eth_secret_key, crypto::slh_dsa_secret_key> gw_owner_secret_key_v;
+
+struct gw_owner_signer
+{
+  uint8_t pk_index = 0;
+  gw_owner_secret_key_v secret_key;
+};
+
+// one multisig item per signer, in the given order
+inline bool generate_gw_owner_multisig(const crypto::hash& m, const std::vector<gw_owner_signer>& signers, std::vector<currency::gateway_owner_multisig_item>& multisig)
+{
+  multisig.clear();
+  for(const gw_owner_signer& signer : signers)
+  {
+    currency::gateway_owner_multisig_item& msi = multisig.emplace_back();
+    msi.pk_index = signer.pk_index;
+    VARIANT_SWITCH_BEGIN(signer.secret_key)
+      VARIANT_CASE_CONST(crypto::secret_key, sk)
+      {
+        crypto::generic_schnorr_sig_s sig{};
+        CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(m, sk, sig));
+        msi.sig = sig;
+      }
+      VARIANT_CASE_CONST(crypto::eth_secret_key, sk)
+      {
+        crypto::eth_signature sig{};
+        CHECK_AND_ASSERT_TRUE(crypto::generate_eth_signature(m, sk, sig));
+        msi.sig = sig;
+      }
+      VARIANT_CASE_CONST(crypto::slh_dsa_secret_key, sk)
+      {
+        crypto::slh_dsa_signature sig{};
+        CHECK_AND_ASSERT_TRUE(crypto::generate_slh_dsa_signature(m, sk, sig));
+        msi.sig = sig;
+      }
+    VARIANT_SWITCH_END()
+  }
+  return true;
+}
+
+// puts the signers' multisig into every gw input and seals the tx, like sign_gw_inputs_in_tx
+inline bool sign_gw_inputs_in_tx_multisig(currency::transaction& tx, const crypto::secret_key& tx_secret_key, const std::vector<gw_owner_signer>& signers)
+{
+  const crypto::hash tx_id = get_transaction_hash(tx);
+  for(size_t i = 0; i < tx.signatures.size(); ++i)
+  {
+    if (tx.signatures[i].type() != typeid(currency::gateway_sig))
+      continue;
+    const crypto::hash tx_hash_for_input_sig = currency::prepare_prefix_hash_for_sign(tx, i, tx_id);
+    CHECK_AND_ASSERT_MES(tx_hash_for_input_sig != currency::null_hash, false, "prepare_prefix_hash_for_sign failed");
+    const crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_input_sig);
+    CHECK_AND_ASSERT_TRUE(generate_gw_owner_multisig(hash_to_sign, signers, boost::get<currency::gateway_sig>(tx.signatures[i]).multisig));
+  }
+  CHECK_AND_ASSERT_MES(currency::generate_transacion_proofs_witness(tx, tx_secret_key), false, "generate_transacion_proofs_witness failed");
+  return true;
+}
+
+// adds an ownership proof for the gw descriptor update in tx; the tx has to be sealed afterwards
+inline bool add_gw_ownership_proof(currency::transaction& tx, const std::vector<gw_owner_signer>& signers)
+{
+  currency::gateway_address_ownership_proof gaoop{};
+  const crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, get_transaction_hash(tx));
+  CHECK_AND_ASSERT_TRUE(generate_gw_owner_multisig(hash_to_sign, signers, gaoop.multisig));
+  tx.proofs.push_back(gaoop);
+  return true;
+}
+
+//---------------------------------------------------------------
+
+// callback: bool cb(const crypto::public_key& gw_addr, crypto::secret_key& gw_spend_secret) -- should populate gw_spend_secret; returns true to sign with generic_schnorr_sig as owner key #0, false to leave the input's multisig empty
 // tx_secret_key: signatures are covered by the tx proofs witness, so the tx is sealed again after the signing (HF8+, does nothing for earlier txs)
 template<typename callback_t>
 bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::transaction& tx, const crypto::secret_key& tx_secret_key)
@@ -572,13 +696,16 @@ bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::
     CHECK_AND_ASSERT_MES(tx_hash_for_input_sig != currency::null_hash, false, "prepare_prefix_hash_for_sign failed");
     crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_input_sig);
     currency::gateway_sig& gws = boost::get<currency::gateway_sig>(sig);
-    CHECKED_GET_SPECIFIC_VARIANT(gws.s, crypto::generic_schnorr_sig_s, gsss, false);
-    crypto::generic_schnorr_sig& gss = static_cast<crypto::generic_schnorr_sig&>(gsss);
     crypto::secret_key sk{};
     if (gw_addr_spend_secrec_key_getter(in_gw.gateway_addr, sk))
     {
       crypto::scalar_t ss = sk;
+      crypto::generic_schnorr_sig_s gss{};
       CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig<crypto::gt_G>(hash_to_sign, ss * crypto::c_point_G, ss, gss));
+      currency::gateway_owner_multisig_item msi{};
+      msi.pk_index = 0;
+      msi.sig = gss;
+      gws.multisig = { msi };
     }
   }
   CHECK_AND_ASSERT_MES(currency::generate_transacion_proofs_witness(tx, tx_secret_key), false, "generate_transacion_proofs_witness failed");

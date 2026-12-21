@@ -50,6 +50,32 @@ namespace
     END_KV_SERIALIZE_MAP()
   };
 
+  struct kv_base64_blob_struct
+  {
+    std::string blob;
+
+    BEGIN_KV_SERIALIZE_MAP()
+      KV_SERIALIZE_BLOB_AS_BASE64_STRING(blob)
+    END_KV_SERIALIZE_MAP()
+  };
+
+  struct kv_base64_blob_raw_struct
+  {
+    std::string blob;
+
+    BEGIN_KV_SERIALIZE_MAP()
+      KV_SERIALIZE(blob)
+    END_KV_SERIALIZE_MAP()
+  };
+
+  std::string make_all_bytes_blob()
+  {
+    std::string b;
+    for (size_t i = 0; i < 256; ++i)
+      b += static_cast<char>(i);
+    return b;
+  }
+
   // same field names, read as plain strings to see the wire value
   struct kv_base64_raw_struct
   {
@@ -169,4 +195,96 @@ TEST(kv_serialization_base64, macro_rejects_wrong_size)
 
   kv_base64_test_struct loaded{};
   EXPECT_FALSE(epee::serialization::load_t_from_json(loaded, json));
+}
+
+TEST(kv_serialization_base64, blob_rfc4648_vectors)
+{
+  EXPECT_EQ("",         epee::transfrom_binbuf_to_base64(""));
+  EXPECT_EQ("Zg==",     epee::transfrom_binbuf_to_base64("f"));
+  EXPECT_EQ("Zm8=",     epee::transfrom_binbuf_to_base64("fo"));
+  EXPECT_EQ("Zm9v",     epee::transfrom_binbuf_to_base64("foo"));
+  EXPECT_EQ("Zm9vYmFy", epee::transfrom_binbuf_to_base64("foobar"));
+
+  EXPECT_EQ("",       epee::transform_base64_to_binbuf(""));
+  EXPECT_EQ("f",      epee::transform_base64_to_binbuf("Zg=="));
+  EXPECT_EQ("fo",     epee::transform_base64_to_binbuf("Zm8="));
+  EXPECT_EQ("foo",    epee::transform_base64_to_binbuf("Zm9v"));
+  EXPECT_EQ("foobar", epee::transform_base64_to_binbuf("Zm9vYmFy"));
+}
+
+TEST(kv_serialization_base64, blob_all_bytes_roundtrip)
+{
+  const std::string blob = make_all_bytes_blob();
+  const std::string b64 = epee::transfrom_binbuf_to_base64(blob);
+  EXPECT_EQ(344, b64.size()); // 4 * ceil(256 / 3)
+  EXPECT_EQ(blob, epee::transform_base64_to_binbuf(b64));
+}
+
+TEST(kv_serialization_base64, blob_macro_json_roundtrip)
+{
+  kv_base64_blob_struct s{};
+  s.blob = make_all_bytes_blob();
+  const std::string json = epee::serialization::store_t_to_json(s);
+
+  kv_base64_blob_raw_struct raw{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(raw, json));
+  EXPECT_EQ(epee::transfrom_binbuf_to_base64(s.blob), raw.blob);
+
+  kv_base64_blob_struct loaded{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(loaded, json));
+  EXPECT_EQ(s.blob, loaded.blob);
+}
+
+TEST(kv_serialization_base64, blob_macro_empty)
+{
+  kv_base64_blob_struct s{};
+  const std::string json = epee::serialization::store_t_to_json(s);
+
+  kv_base64_blob_raw_struct raw{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(raw, json));
+  EXPECT_EQ("", raw.blob);
+
+  kv_base64_blob_struct loaded{};
+  loaded.blob = "foo";
+  ASSERT_TRUE(epee::serialization::load_t_from_json(loaded, json));
+  EXPECT_EQ("", loaded.blob);
+}
+
+TEST(kv_serialization_base64, blob_invalid_input_truncates)
+{
+  EXPECT_EQ("foo", epee::transform_base64_to_binbuf("Zm9v!mFy"));
+  EXPECT_EQ("foo", epee::transform_base64_to_binbuf("Zm9v\nYmFy"));
+  EXPECT_EQ("foo", epee::transform_base64_to_binbuf("Zm9v-_8="));   // base64url alphabet is not accepted
+  EXPECT_EQ("f",   epee::transform_base64_to_binbuf("Zg==Zm9v"));
+  EXPECT_EQ("foo", epee::transform_base64_to_binbuf("Zm9vY"));      // a lone trailing char yields no byte
+  EXPECT_EQ("f",   epee::transform_base64_to_binbuf("Zg"));
+  EXPECT_EQ("fo",  epee::transform_base64_to_binbuf("Zm8"));
+  EXPECT_EQ("",    epee::transform_base64_to_binbuf("!Zm9v"));
+  EXPECT_EQ("",    epee::transform_base64_to_binbuf("===="));
+}
+
+TEST(kv_serialization_base64, blob_macro_invalid_input_truncates)
+{
+  kv_base64_blob_raw_struct raw{};
+  raw.blob = "Zm9v!mFy";
+  const std::string json = epee::serialization::store_t_to_json(raw);
+
+  kv_base64_blob_struct loaded{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(loaded, json));
+  EXPECT_EQ("foo", loaded.blob);
+}
+
+TEST(kv_serialization_base64, pod_invalid_input_accepted_if_size_matches)
+{
+  EXPECT_TRUE(pod_eq(pod_from_str("foobar"), epee::transform_base64_str_to_t_pod<test_pod<6>>("Zm9vYmFy!garbage")));
+  EXPECT_TRUE(pod_eq(pod_from_str("f"),      epee::transform_base64_str_to_t_pod<test_pod<1>>("Zg")));
+  EXPECT_TRUE(pod_eq(pod_from_str("fo"),     epee::transform_base64_str_to_t_pod<test_pod<2>>("Zm8")));
+
+  kv_base64_raw_struct raw{};
+  raw.pk = epee::transform_t_pod_to_base64_str(make_pattern_pod<crypto::slh_dsa_public_key>(10)) + "!garbage";
+  const std::string json = epee::serialization::store_t_to_json(raw);
+
+  kv_base64_test_struct loaded{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(loaded, json));
+  EXPECT_TRUE(pod_eq(make_pattern_pod<crypto::slh_dsa_public_key>(10), loaded.pk));
 }

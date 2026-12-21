@@ -5374,25 +5374,36 @@ namespace currency
   //------------------------------------------------------------------
 #define GATEWAY_ADDRESS_META_INFO_MAX_SIZE  4000
 
-  STATIC_CHECK_TYPE_TOTAL_FIELDS(gateway_address_descriptor_base, 4, "this is the reminder: check validate_gateway_descriptor_base_limits() for missing fields");
+  STATIC_CHECK_TYPE_TOTAL_FIELDS(gateway_address_descriptor_base, 5, "this is the reminder: check validate_gateway_descriptor_base() for missing fields");
   
-  bool validate_gateway_descriptor_base_limits(const gateway_address_descriptor_base& gadb)
+  bool validate_gateway_descriptor_base(const gateway_address_descriptor_base& gadb)
   {
     CHECK_AND_ASSERT_MES(gadb.meta_info.size() <= GATEWAY_ADDRESS_META_INFO_MAX_SIZE, false, "gw meta_info is too long: " << gadb.meta_info.size());
 
     CHECK_AND_ASSERT_MES(gadb.etc.empty(), false, "gw etc isn't empty");
 
+    // multisig sanity checks
+    CHECK_AND_ASSERT_MES(gadb.minimum_sigs != 0, false, "gw minimum_sigs is zero");
+    CHECK_AND_ASSERT_MES(gadb.minimum_sigs <= gadb.owner_keys.size(), false, "gw minimum_sigs (" << (int)gadb.minimum_sigs << ") doesn't match number of pub keys (" << gadb.owner_keys.size() << ")");
+    CHECK_AND_ASSERT_MES(gadb.owner_keys.size() <= UINT8_MAX, false, "gw owner pub keys count (" << gadb.owner_keys.size() << ") is too big");
+    size_t slh_dsa_pk_count = count_type_in_variant_container<crypto::slh_dsa_public_key>(gadb.owner_keys);
+    CHECK_AND_ASSERT_MES(slh_dsa_pk_count > 0, false, "gw owner keys must have at least one SLH-DSA public key");
+
+    std::set<gateway_owner_key_v> pk_set;
+    for(const auto& pk : gadb.owner_keys)
+      CHECK_AND_ASSERT_MES(pk_set.insert(pk).second, false, "gw owner keys have duplicates");
+
     return true;
   }
   //------------------------------------------------------------------
-  bool validate_gateway_descriptor_operation_limits(const gateway_address_descriptor_operation& gado)
+  bool validate_gateway_descriptor_operation(const gateway_address_descriptor_operation& gado)
   {
     VARIANT_SWITCH_BEGIN(gado.operation)
       VARIANT_CASE_CONST(gateway_address_descriptor_operation_register, gado_reg)
-        if (!validate_gateway_descriptor_base_limits(gado_reg.descriptor))
+        if (!validate_gateway_descriptor_base(gado_reg.descriptor))
           return false;
       VARIANT_CASE_CONST(gateway_address_descriptor_operation_update, gado_upd)
-        if (!validate_gateway_descriptor_base_limits(gado_upd.descriptor))
+        if (!validate_gateway_descriptor_base(gado_upd.descriptor))
           return false;
       VARIANT_CASE_OTHER()
         LOG_ERROR("unsupported gw operation: " << gado.operation.type().name());
@@ -5500,9 +5511,14 @@ namespace currency
     return a.n == b.n && a.tx_id == b.tx_id;
   }
   //--------------------------------------------------------------------------------
+  bool operator ==(const currency::gateway_owner_multisig_item& a, const currency::gateway_owner_multisig_item& b)
+  {
+    return a.version == b.version && a.pk_index == b.pk_index && a.sig == b.sig;
+  }
+  //--------------------------------------------------------------------------------
   bool operator ==(const currency::gateway_sig& a, const currency::gateway_sig& b)
   {
-    return a.s == b.s;
+    return a.version == b.version && a.multisig == b.multisig;
   }
 
   //--------------------------------------------------------------------------------
