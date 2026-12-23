@@ -189,16 +189,6 @@ namespace currency
     END_SERIALIZE()
   };
 
-  struct gateway_address_ownership_proof
-  {
-    uint8_t version = 0;
-    std::vector<gateway_owner_multisig_item> multisig;
-
-    BEGIN_VERSIONED_SERIALIZE(0, version)
-      FIELD(multisig)
-    END_SERIALIZE()
-  };
-  
   
   typedef std::vector<crypto::signature> ring_signature;
 
@@ -1228,7 +1218,7 @@ namespace currency
   typedef boost::variant<NLSAG_sig, void_sig, ZC_sig, zarcanum_sig, gateway_sig> signature_v;
 
   typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth,
-    gateway_address_ownership_proof, zc_gw_balance_proof, zc_tx_pub_key_proof, alias_operation_proof> proof_v;
+    zc_gw_balance_proof, zc_tx_pub_key_proof, alias_operation_proof> proof_v;
 
   //include backward compatibility defintions
   #include "currency_basic_backward_comp.inl"
@@ -1529,7 +1519,7 @@ SET_VARIANT_TAGS(currency::gateway_address_descriptor_operation, 73, "gateway_ad
 SET_VARIANT_TAGS(currency::gateway_address_descriptor_operation_register, 74, "gateway_address_descriptor_operation_register");
 SET_VARIANT_TAGS(currency::gateway_address_descriptor_operation_update, 75, "gateway_address_descriptor_operation_update"); 
 
-SET_VARIANT_TAGS(currency::gateway_address_ownership_proof, 76, "gateway_address_ownership_proof");
+//SET_VARIANT_TAGS(currency::gateway_address_ownership_proof, 76, "gateway_address_ownership_proof");
 SET_VARIANT_TAGS(crypto::generic_schnorr_sig_s, 70, "generic_schnorr_sig_s");
 SET_VARIANT_TAGS(currency::zc_gw_balance_proof, 77, "zc_gw_balance_proof");
 

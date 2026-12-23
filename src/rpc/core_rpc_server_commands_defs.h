@@ -2408,8 +2408,7 @@ namespace currency
       std::string status;
       std::string status_error;
       crypto::hash tx_id;
-      crypto::hash hash_to_sign_transfer;
-      crypto::hash hash_to_sign_ownership;
+      crypto::hash hash_to_sign;
       std::string tx_blob;
       crypto::secret_key tx_secret_key;
 
@@ -2417,8 +2416,7 @@ namespace currency
         KV_SERIALIZE(status)                                    DOC_DSCR("Status of the call.") DOC_EXMP(API_RETURN_CODE_OK) DOC_END
         KV_SERIALIZE(status_error)                              DOC_DSCR("Error description if the call failed.") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(tx_id)                   DOC_DSCR("Actual hash of the transaction (for reference and tx tracking).") DOC_EXMP("a6e8da986858e6825fce7a192097e6afae4e889cabe853a9c29b964985b23da8") DOC_END
-        KV_SERIALIZE_POD_AS_HEX_STRING(hash_to_sign_transfer)   DOC_DSCR("Hash to be signed by the current owner for the gateway input, same scheme as regular gateway transfers - equals prepare_prefix_hash_for_sign over the tx.") DOC_EXMP("b1c3d4e5f60718293a4b5c6d7e8f90123456789abcdef0123456789abcdef012") DOC_END
-        KV_SERIALIZE_POD_AS_HEX_STRING(hash_to_sign_ownership)  DOC_DSCR("Hash to be signed by the current owner for the ownership change proof.") DOC_EXMP("dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589") DOC_END
+        KV_SERIALIZE_POD_AS_HEX_STRING(hash_to_sign)            DOC_DSCR("Hash to be signed by the current owner for the ownership change proof.") DOC_EXMP("dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589") DOC_END
         KV_SERIALIZE_BLOB_AS_HEX_STRING(tx_blob)                DOC_DSCR("Hex representation of the unsigned transaction blob.") DOC_EXMP("0100000001...") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(tx_secret_key)           DOC_DSCR("Secret key of the transaction.") DOC_EXMP("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcd0f") DOC_END
       END_KV_SERIALIZE_MAP()
@@ -2434,15 +2432,13 @@ namespace currency
       crypto::hash tx_id;
       crypto::secret_key tx_secret_key = currency::null_skey;
 
-      std::vector<gateway_multisig_entry> transfer_multisig;
-      std::vector<gateway_multisig_entry> owner_change_multisig;
+      std::vector<gateway_multisig_entry> multisig;
       
       BEGIN_KV_SERIALIZE_MAP()
         KV_SERIALIZE_BLOB_AS_HEX_STRING(tx_blob)                DOC_DSCR("Hex representation of the unsigned transaction blob from gateway_create_owner_change.") DOC_EXMP("0100000001...") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(tx_id)                   DOC_DSCR("Actual hash of the transaction.") DOC_EXMP("a6e8da986858e6825fce7a192097e6afae4e889cabe853a9c29b964985b23da8") DOC_END
         KV_SERIALIZE_POD_AS_HEX_STRING(tx_secret_key)           DOC_DSCR("Secret key of the transaction, as returned by the create call. Required since HF8.") DOC_END
-        KV_SERIALIZE(transfer_multisig)                         DOC_DSCR("List of signatures (multisig), signing the transfer.") DOC_EXMP_AUTO(1) DOC_END
-        KV_SERIALIZE(owner_change_multisig)                     DOC_DSCR("List of signatures (multisig), signing the change owner operation") DOC_EXMP_AUTO(1) DOC_END
+        KV_SERIALIZE(multisig)                                  DOC_DSCR("List of signatures (multisig), signing the transfer and owner change operation") DOC_EXMP_AUTO(1) DOC_END
       END_KV_SERIALIZE_MAP()
     };
 

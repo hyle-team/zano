@@ -5710,15 +5710,16 @@ bool blockchain_storage::validate_gw_address_ownership(const transaction& tx, co
 //------------------------------------------------------------------
 bool blockchain_storage::validate_gw_address_ownership(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation_update& gao, const gateway_address_data& gad)
 {
-  gateway_address_ownership_proof gaoop{};
-  bool r = get_type_in_variant_container(tx.proofs, gaoop);
-  CHECK_AND_ASSERT_MES(r, false, "Ownership validation failed: gateway_address_ownership_proof is missing for gw address " << gao.address_id << " in tx " << tx_id);
-  CHECK_AND_ASSERT_MES(gad.info_history.size(), false, "Ownership validation failed: gateway_address_info_history is empty for gw address " << gao.address_id << " in tx " << tx_id);
+  CHECK_AND_ASSERT_MES(tx.vin.size() >= 1 && tx.vin[0].type() == typeid(txin_gateway), false, "gw update operation must spend a gateway address");
+  CHECK_AND_ASSERT_MES(boost::get<txin_gateway>(tx.vin[0]).gateway_addr == gao.address_id, false, "gw update operation must spend a gateway address it updates");
 
+  // TODO: consider removing the following multisig validation, because signatures are verified in check_tx_input()
+  CHECK_AND_ASSERT_MES(gad.info_history.size(), false, "Ownership validation failed: gateway_address_info_history is empty for gw address " << gao.address_id << " in tx " << tx_id);
   const gateway_address_descriptor_base address_desciptor = gad.info_history.back();
   const crypto::hash hash_to_verify_ownership = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_id);
-
-  r = verify_gateway_multisig(hash_to_verify_ownership, address_desciptor, gaoop.multisig);
+  CHECK_AND_ASSERT_MES(tx.signatures.size() >= 1 && tx.signatures[0].type() == typeid(gateway_sig), false, "gw update operation must spend a gateway address (wrong sig 0)");
+  const std::vector<gateway_owner_multisig_item>& sig_0_multisig = boost::get<gateway_sig>(tx.signatures[0]).multisig;
+  bool r = verify_gateway_multisig(hash_to_verify_ownership, address_desciptor, sig_0_multisig);
   CHECK_AND_ASSERT_MES(r, false, "Ownership validation failed: signature verification failed for gw address " << gao.address_id << " in tx " << tx_id);
 
   return true;
@@ -7249,7 +7250,17 @@ bool blockchain_storage::check_tx_input(const transaction& tx, size_t in_index, 
     CHECK_AND_ASSERT_MES(corresponding_gw_in.gateway_addr == gw_in.gateway_addr, false, "check_tx_input(gw): multisig lookup failed, wrong gw address");
   }
 
-  const crypto::hash hash_to_verify_gw_input = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_signature);
+  // TODO: cache multisig verification result to avoid re-checking it for multiple input txs -- sowle
+
+  bool is_gw_update = false;
+  const gateway_address_descriptor_operation* p_gw_op = get_type_in_variant_container<const gateway_address_descriptor_operation>(tx.extra);
+  if (p_gw_op && p_gw_op->operation.type() == typeid(gateway_address_descriptor_operation_update))
+  {
+    CHECK_AND_ASSERT_MES(boost::get<gateway_address_descriptor_operation_update>(p_gw_op->operation).address_id == gw_in.gateway_addr, false, "gw update operation must spend the same gw address");
+    is_gw_update = true;
+  }
+  
+  const crypto::hash hash_to_verify_gw_input = is_gw_update ? crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_hash_for_signature) : crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_signature);
 
   bool r = verify_gateway_multisig(hash_to_verify_gw_input, gw_entry_ptr->info_history.back(), p_sig->multisig);
   CHECK_AND_ASSERT_MES(r, false, "check_tx_input(gw): verify_gateway_multisig failed");

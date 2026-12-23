@@ -217,5 +217,6 @@ namespace currency
       }
       return true;
     }
-  }
-}
+
+  } // namespace gateway_rpc_validation
+} // namespace currency
