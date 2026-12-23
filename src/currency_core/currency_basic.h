@@ -535,16 +535,6 @@ namespace currency
     END_SERIALIZE()
   };
 
-  // Proof of knowing transaction secret key (DL for tx pub key with respect to G)
-  struct zc_tx_pub_key_proof
-  {
-    crypto::generic_schnorr_sig_s ss;
-
-    BEGIN_SERIALIZE_OBJECT()
-      FIELD(ss)
-    END_SERIALIZE()
-  };
-
   struct zarcanum_sig : public crypto::zarcanum_proof
   {
     BEGIN_SERIALIZE_OBJECT()
@@ -1218,7 +1208,7 @@ namespace currency
   typedef boost::variant<NLSAG_sig, void_sig, ZC_sig, zarcanum_sig, gateway_sig> signature_v;
 
   typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth,
-    zc_gw_balance_proof, zc_tx_pub_key_proof, alias_operation_proof> proof_v;
+    zc_gw_balance_proof, alias_operation_proof> proof_v;
 
   //include backward compatibility defintions
   #include "currency_basic_backward_comp.inl"
@@ -1525,7 +1515,7 @@ SET_VARIANT_TAGS(currency::zc_gw_balance_proof, 77, "zc_gw_balance_proof");
 
 SET_VARIANT_TAGS(currency::etc_coinbase_block_cumulative_size, 78, "etc_coinbase_block_cumulative_size");
 
-SET_VARIANT_TAGS(currency::zc_tx_pub_key_proof, 79, "zc_tx_pub_key_proof");
+//SET_VARIANT_TAGS(currency::zc_tx_pub_key_proof, 79, "zc_tx_pub_key_proof");
 
 SET_VARIANT_TAGS(currency::alias_operation_proof, 80, "alias_operation_proof");
 

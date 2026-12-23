@@ -3180,14 +3180,17 @@ bool hard_fork_8_gw_input_composition::generate(std::vector<test_event_entry>& e
 
 bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& events) const
 {
-  // Test idea: starting from HF8 a tx with gw inputs and gw outputs only must carry a valid proof of its tx key
-  // case | tx key proof                           | before HF8 | HF8+: pool, main block | HF8+: alt block
-  // -----+----------------------------------------+------------+------------------------+---------------------------
-  // T1   | removed                                | accept     | reject                 | accept, chain switch fails
-  // T2   | signed with another key                | -          | reject                 | accept, chain switch fails
-  // T3   | signed with the tx key, no domain tag  | -          | reject                 | accept, chain switch fails
-  // T4   | present twice                          | reject     | reject                 | reject
-  // then the same transfer with the proof intact (control)
+  // Test idea: a tx with gw inputs and gw outputs only has no balance proof: each asset's input and output amounts must match (plus the fee, native coins),
+  // and from HF8 its tx key is proven by the HF8 witness alone
+  // case | tx                                                        | pool, main block | alt block
+  // -----+-----------------------------------------------------------+------------------+---------------------------
+  // G1   | asset A goes in, the same amount of asset B goes out      | reject           | accept, chain switch fails
+  // G2   | the declared fee is 1 more than native inputs minus outs  | reject           | accept, chain switch fails
+  // G3   | the declared fee is 1 less than native inputs minus outs  | reject           | accept, chain switch fails
+  // G4   | balanced, but carries a zc_balance_proof                  | reject           | accept, chain switch fails
+  // G5   | balanced, but carries a zc_gw_balance_proof               | reject           | accept, chain switch fails
+  // G6   | HF8+ only: the HF8 witness signed with another key        | reject           | accept, chain switch fails
+  // then two balanced transfers with no proofs at all (controls): asset A with a native fee, and native coins only
 
   bool r = false;
   uint64_t ts = test_core_time::get_time();
@@ -3217,58 +3220,80 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
   MAKE_TX_EXTRA_ATTACH_FEE(events, tx_2, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, blk_1, std::vector<extra_v>({ gwdo }), empty_attachment);
   MAKE_NEXT_BLOCK_TX1(events, blk_2, blk_1, miner_acc, tx_2);
 
-  // fund Alice: registering an asset needs ZC inputs, and the miner still has bare outputs
-  MAKE_TX(events, tx_3, miner_acc, alice_acc, MK_TEST_COINS(20), blk_2);
+  // fund Alice with two ZC outputs, one per asset registration: registering an asset needs ZC inputs, and the miner still has bare outputs
+  transaction tx_3{};
+  CHECK_AND_ASSERT_SUCCESS(construct_tx_with_many_outputs(m_hardforks, events, blk_2, miner_acc.get_keys(), alice_acc.get_public_address(), MK_TEST_COINS(40), 2, TESTS_DEFAULT_FEE, tx_3));
+  ADD_CUSTOM_EVENT(events, tx_3);
   MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2, miner_acc, tx_3);
   REWIND_BLOCKS_N(events, blk_3r, blk_3, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
 
-  // Alice registers asset A, the whole emission goes to gw address 1 along with native coins (tx_4)
+  // Alice registers asset A, the whole emission goes to gw address 1 along with native coins (tx_4), then asset B, its emission goes to her (tx_5)
   const uint64_t gw_1_native_balance = MK_TEST_COINS(13);
   const uint64_t gw_1_asset_balance  = 100;
   size_t current_hardfork_id = m_hardforks.get_the_most_recent_hardfork_id_for_height(get_block_height(blk_3r));
-  crypto::public_key asset_id{};
-  std::vector<tx_destination_entry> destinations;
-  transaction tx_4{};
-  {
+  auto make_asset_register_op = [&](const std::string& ticker) -> asset_descriptor_operation {
     asset_descriptor_base adb{};
     adb.total_max_supply = 420;
-    adb.ticker = "GWGW";
+    adb.ticker = ticker;
     adb.full_name = "Gateway to gateway";
     asset_descriptor_operation ado{};
     fill_ado_version_based_onhardfork(ado, current_hardfork_id);
     ado.opt_descriptor = adb;
     fill_adb_version_based_onhardfork(*ado.opt_descriptor, current_hardfork_id);
     ado.operation_type = ASSET_DESCRIPTOR_OPERATION_REGISTER;
-    destinations.emplace_back(gw_1_asset_balance,  gw_1_view.pub, null_pkey);
-    destinations.emplace_back(gw_1_native_balance, gw_1_view.pub);
-    r = construct_tx_to_key(m_hardforks, events, tx_4, blk_3r, alice_acc, destinations, TESTS_DEFAULT_FEE, 0, 0, std::vector<attachment_v>({ ado }));
-    CHECK_AND_ASSERT_MES(r, false, "construct_tx_to_key failed");
-    CHECK_AND_ASSERT_TRUE(get_type_in_variant_container(tx_4.extra, ado));
-    CHECK_AND_ASSERT_TRUE(get_or_calculate_asset_id(ado, nullptr, &asset_id));
-    ADD_CUSTOM_EVENT(events, tx_4);
-  }
-  MAKE_NEXT_BLOCK_TX_LIST(events, blk_4, blk_3r, miner_acc, std::list<transaction>({ tx_4 }));
+    return ado;
+  };
+
+  crypto::public_key asset_a_id{};
+  std::vector<tx_destination_entry> destinations;
+  asset_descriptor_operation ado = make_asset_register_op("GWGWA");
+  destinations.emplace_back(gw_1_asset_balance,  gw_1_view.pub, null_pkey);
+  destinations.emplace_back(gw_1_native_balance, gw_1_view.pub);
+  transaction tx_4{};
+  r = construct_tx_to_key(m_hardforks, events, tx_4, blk_3r, alice_acc, destinations, TESTS_DEFAULT_FEE, 0, 0, std::vector<attachment_v>({ ado }));
+  CHECK_AND_ASSERT_MES(r, false, "construct_tx_to_key failed");
+  CHECK_AND_ASSERT_TRUE(get_type_in_variant_container(tx_4.extra, ado));
+  CHECK_AND_ASSERT_TRUE(get_or_calculate_asset_id(ado, nullptr, &asset_a_id));
+  ADD_CUSTOM_EVENT(events, tx_4);
+  MAKE_NEXT_BLOCK_TX1(events, blk_4, blk_3r, miner_acc, tx_4);
+
+  crypto::public_key asset_b_id{};
+  ado = make_asset_register_op("GWGWB");
+  destinations.clear();
+  destinations.emplace_back(gw_1_asset_balance, alice_acc.get_public_address(), null_pkey);
+  transaction tx_5{};
+  r = construct_tx_to_key(m_hardforks, events, tx_5, blk_4, alice_acc, destinations, TESTS_DEFAULT_FEE, 0, 0, std::vector<attachment_v>({ ado }));
+  CHECK_AND_ASSERT_MES(r, false, "construct_tx_to_key failed");
+  CHECK_AND_ASSERT_TRUE(get_type_in_variant_container(tx_5.extra, ado));
+  CHECK_AND_ASSERT_TRUE(get_or_calculate_asset_id(ado, nullptr, &asset_b_id));
+  ADD_CUSTOM_EVENT(events, tx_5);
+  MAKE_NEXT_BLOCK_TX1(events, blk_4b, blk_4, miner_acc, tx_5);
 
   auto check_gw_balances = [&](uint64_t native_balance_1, uint64_t asset_balance_1, uint64_t asset_balance_2) {
     DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_1_view.pub, native_balance_1 }));
-    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_1_view.pub, asset_balance_1, asset_id }));
-    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_2_view.pub, asset_balance_2, asset_id }));
+    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_1_view.pub, asset_balance_1, asset_a_id }));
+    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_2_view.pub, asset_balance_2, asset_a_id }));
+    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_2_view.pub, 0, asset_b_id }));
   };
   check_gw_balances(gw_1_native_balance, gw_1_asset_balance, 0);
 
-  REWIND_BLOCKS_N(events, blk_5, blk_4, miner_acc, 2); // bad txs are tried in a block on top of it (main) and on top of blk_4 (alt, one block shorter than main)
+  REWIND_BLOCKS_N(events, blk_5, blk_4b, miner_acc, 2); // bad txs are tried in a block on top of it (main) and on top of blk_4b (alt, one block shorter than main)
 
   size_t tx_hardfork_id{};
   uint64_t tx_version = get_tx_version_and_hardfork_id(get_block_height(blk_5) + 1, m_hardforks, tx_hardfork_id);
   const bool hf8_active = m_hardforks.is_hardfork_active_for_height(ZANO_HARDFORK_08, get_block_height(blk_5) + 1);
   DO_CALLBACK_PARAMS(events, hf8_active ? "check_hardfork_active" : "check_hardfork_inactive", static_cast<size_t>(ZANO_HARDFORK_08));
 
-  epee::misc_utils::events_dispatcher ed_replace_fee_by_standard;
-  ed_replace_fee_by_standard.SUBSCIRBE_EVENT<wde_construct_tx_before_prefix_hash_sealing>([&](const wde_construct_tx_before_prefix_hash_sealing& w){
-    // replace autocalculated fee
-    auto it = std::remove_if(w.tx->extra.begin(), w.tx->extra.end(), [](const payload_items_v& pi) { return pi.type() == typeid(zarcanum_tx_data_v1); });
-    w.tx->extra.erase(it, w.tx->extra.end());
-    w.tx->extra.push_back(zarcanum_tx_data_v1{ TESTS_DEFAULT_FEE });
+  const uint64_t gw_tx_fee = 2 * TESTS_DEFAULT_FEE; // G3 declares gw_tx_fee - 1, which must still pass the pool's minimum fee
+  auto set_declared_fee = [](transaction& tx, uint64_t fee) {
+    auto it = std::remove_if(tx.extra.begin(), tx.extra.end(), [](const payload_items_v& pi) { return pi.type() == typeid(zarcanum_tx_data_v1); });
+    tx.extra.erase(it, tx.extra.end());
+    tx.extra.push_back(zarcanum_tx_data_v1{ fee });
+  };
+
+  epee::misc_utils::events_dispatcher ed_replace_fee;
+  ed_replace_fee.SUBSCIRBE_EVENT<wde_construct_tx_before_prefix_hash_sealing>([&](const wde_construct_tx_before_prefix_hash_sealing& w){
+    set_declared_fee(*w.tx, gw_tx_fee); // replace autocalculated fee
   });
 
   auto gw_source = [](const crypto::public_key& gw_addr, const crypto::public_key& asset_id, uint64_t amount) -> tx_source_entry {
@@ -3281,44 +3306,37 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
 
   const uint64_t transfer_amount = 5;
   std::vector<tx_source_entry> sources;
-  sources.push_back(gw_source(gw_1_view.pub, native_coin_asset_id, TESTS_DEFAULT_FEE));
-  sources.push_back(gw_source(gw_1_view.pub, asset_id, transfer_amount));
-  destinations.clear();
-  destinations.emplace_back(transfer_amount, gw_2_view.pub, asset_id);
+  sources.push_back(gw_source(gw_1_view.pub, native_coin_asset_id, gw_tx_fee));
+  sources.push_back(gw_source(gw_1_view.pub, asset_a_id, transfer_amount));
+  std::vector<tx_destination_entry> balanced_destinations;
+  balanced_destinations.emplace_back(transfer_amount, gw_2_view.pub, asset_a_id);
 
-  // gw_nonce is the nonce the gw address 1 expects next (all gw inputs of a tx carry the same nonce);
-  // none of the bad txs is ever confirmed, so each of them is the first spend of the gw address 1
-  auto construct_gw_to_gw_tx = [&](transaction& tx, crypto::secret_key& tx_secret_key, uint64_t gw_nonce = CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER) -> bool {
+  // patch_tx is applied to the constructed (balanced) tx before its gw inputs are signed;
+  // gw_nonce is the nonce the gw address 1 expects next: none of the bad txs is ever confirmed, so each of them is its first spend
+  auto construct_gw_to_gw_tx = [&](const std::function<void(transaction&)>& patch_tx, transaction& tx, uint64_t gw_nonce = CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER) -> bool {
     finalize_tx_param ftp{};
     ftp.tx_version = tx_version;
     ftp.tx_hardfork_id = tx_hardfork_id;
     ftp.sources = sources;
     for (auto& src : ftp.sources)
       src.nonce = gw_nonce;
-    ftp.prepared_destinations = destinations;
+    ftp.prepared_destinations = balanced_destinations;
     ftp.shuffle = true;
-    ftp.pevents_dispatcher = &ed_replace_fee_by_standard;
+    ftp.pevents_dispatcher = &ed_replace_fee;
     finalized_tx ft{};
     CHECK_AND_ASSERT_MES(construct_tx(miner_acc.get_keys(), ftp, ft), false, "construct_tx failed");
-    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_1_spend.sec; return true; }, ft.tx, ft.one_time_key));
-    CHECK_AND_ASSERT_EQ(count_type_in_variant_container<zc_tx_pub_key_proof>(ft.tx.proofs), 1);
+    CHECK_AND_ASSERT_TRUE(ft.tx.proofs.empty());
     tx = ft.tx;
-    tx_secret_key = ft.one_time_key;
+    if (patch_tx)
+      patch_tx(tx);
+    CHECK_AND_ASSERT_TRUE(sign_gw_inputs_in_tx([&](const crypto::public_key&, crypto::secret_key& sec) -> bool { sec = gw_1_spend.sec; return true; }, tx, ft.one_time_key));
     return true;
   };
 
-  auto get_tx_key_proof = [](transaction& tx) -> zc_tx_pub_key_proof& {
-    return *get_type_in_variant_container<zc_tx_pub_key_proof>(tx.proofs);
-  };
-
-  auto remove_tx_key_proof = [](transaction& tx) {
-    tx.proofs.erase(std::remove_if(tx.proofs.begin(), tx.proofs.end(), [](const proof_v& pv) { return pv.type() == typeid(zc_tx_pub_key_proof); }), tx.proofs.end());
-  };
-
-  // a bad tx is tried in the pool, in a main chain block on top of blk_5 and in an alt block on top of blk_4;
-  // with a missing or invalid tx key proof (bad_proof) the alt block is accepted, two more empty alt blocks trigger a chain switch,
-  // which must fail and leave the main chain and gw balances intact, and the tx is left in the pool
-  auto play_bad_tx = [&](const transaction& tx, bool bad_proof) {
+  // a bad tx is tried in the pool, in a main chain block on top of blk_5 and in an alt block on top of blk_4b;
+  // the alt block is accepted, two more empty alt blocks trigger a chain switch, which must fail and leave the main chain
+  // and gw balances intact, and the tx is left in the pool
+  auto play_bad_tx = [&](const transaction& tx) {
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
     events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
@@ -3326,72 +3344,71 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
     DO_CALLBACK(events, "mark_invalid_block");
     MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_main, blk_5, miner_acc, std::list<transaction>({ tx }));
     ADD_CUSTOM_EVENT(events, tx);
-    if (bad_proof)
-    {
-      MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4, miner_acc, std::list<transaction>({ tx }));
-      MAKE_NEXT_BLOCK(events, blk_bad_alt_2, blk_bad_alt, miner_acc);
-      DO_CALLBACK(events, "mark_invalid_block");
-      MAKE_NEXT_BLOCK(events, blk_bad_alt_3, blk_bad_alt_2, miner_acc);
-    }
-    else
-    {
-      DO_CALLBACK(events, "mark_invalid_block");
-      MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4, miner_acc, std::list<transaction>({ tx }));
-    }
+    MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4b, miner_acc, std::list<transaction>({ tx }));
+    MAKE_NEXT_BLOCK(events, blk_bad_alt_2, blk_bad_alt, miner_acc);
+    DO_CALLBACK(events, "mark_invalid_block");
+    MAKE_NEXT_BLOCK(events, blk_bad_alt_3, blk_bad_alt_2, miner_acc);
     events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(bad_proof ? 1 : 0));
+    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
     DO_CALLBACK(events, "clear_tx_pool");
     DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_5));
     check_gw_balances(gw_1_native_balance, gw_1_asset_balance, 0);
   };
 
   transaction tx{};
-  crypto::secret_key tx_secret_key{};
+
+  // G1
+  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([&](transaction& tx) {
+    boost::get<tx_out_gateway>(tx.vout.front()).asset_id = (crypto::c_scalar_1div8 * crypto::point_t(asset_b_id)).to_public_key();
+  }, tx));
+  play_bad_tx(tx);
+
+  // G2
+  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([&](transaction& tx) { set_declared_fee(tx, gw_tx_fee + 1); }, tx));
+  play_bad_tx(tx);
+
+  // G3
+  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([&](transaction& tx) { set_declared_fee(tx, gw_tx_fee - 1); }, tx));
+  play_bad_tx(tx);
+
+  // G4
+  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([](transaction& tx) { tx.proofs.push_back(zc_balance_proof{}); }, tx));
+  play_bad_tx(tx);
+
+  // G5
+  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([](transaction& tx) { tx.proofs.push_back(zc_gw_balance_proof{}); }, tx));
+  play_bad_tx(tx);
 
   if (hf8_active)
   {
-    // T1
-    CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
-    remove_tx_key_proof(tx);
-    play_bad_tx(tx, true);
-
-    // T2
-    CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
-    CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(crypto::hash_helper_t::h(CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF, get_transaction_hash(tx)), keypair::generate().sec, get_tx_key_proof(tx).ss));
-    play_bad_tx(tx, true);
-
-    // T3
-    CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
-    CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(get_transaction_hash(tx), tx_secret_key, get_tx_key_proof(tx).ss));
-    play_bad_tx(tx, true);
+    // G6
+    CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(nullptr, tx));
+    tx.proofs_witness.assign(1, crypto::generic_schnorr_sig_s{});
+    CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(crypto::hash_helper_t::h(std::string("not a witness")), keypair::generate().sec, tx.proofs_witness[0]));
+    play_bad_tx(tx);
   }
 
-  // T4
-  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key));
-  tx.proofs.push_back(get_tx_key_proof(tx));
-  play_bad_tx(tx, false);
-
-  std::list<transaction> accepted_txs;
-  uint64_t next_gw_nonce = CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER; // accepted txs are confirmed in blk_6 one after another, so each of them takes the next nonce
-  if (!hf8_active)
-  {
-    // T1, kept after T4 because play_bad_tx expects an empty pool
-    CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key, next_gw_nonce++));
-    remove_tx_key_proof(tx);
-    ADD_CUSTOM_EVENT(events, tx);
-    accepted_txs.push_back(tx);
-  }
-
-  // control
-  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(tx, tx_secret_key, next_gw_nonce++));
+  // control: asset A
+  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(nullptr, tx));
   ADD_CUSTOM_EVENT(events, tx);
-  accepted_txs.push_back(tx);
-
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", accepted_txs.size());
-  MAKE_NEXT_BLOCK_TX_LIST(events, blk_6, blk_5, miner_acc, accepted_txs);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+  MAKE_NEXT_BLOCK_TX1(events, blk_6, blk_5, miner_acc, tx);
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
-  const uint64_t transfers_count = accepted_txs.size();
-  check_gw_balances(gw_1_native_balance - transfers_count * TESTS_DEFAULT_FEE, gw_1_asset_balance - transfers_count * transfer_amount, transfers_count * transfer_amount);
+  check_gw_balances(gw_1_native_balance - gw_tx_fee, gw_1_asset_balance - transfer_amount, transfer_amount);
+
+  // control: native coins only
+  const uint64_t native_transfer_amount = MK_TEST_COINS(3);
+  sources.clear();
+  sources.push_back(gw_source(gw_1_view.pub, native_coin_asset_id, native_transfer_amount + gw_tx_fee));
+  balanced_destinations.clear();
+  balanced_destinations.emplace_back(native_transfer_amount, gw_2_view.pub);
+  CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(nullptr, tx, CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER + 1));
+  ADD_CUSTOM_EVENT(events, tx);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+  MAKE_NEXT_BLOCK_TX1(events, blk_7, blk_6, miner_acc, tx);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+  check_gw_balances(gw_1_native_balance - native_transfer_amount - 2 * gw_tx_fee, gw_1_asset_balance - transfer_amount, transfer_amount);
+  DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ gw_2_view.pub, native_transfer_amount }));
 
   return true;
 }
