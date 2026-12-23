@@ -1212,6 +1212,7 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(wallet_rpc_gateway_owner_change_altchain, "6,8-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_gateway_limits, "6,8-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_gateway_decrypt_op, "6,8-*");
+    GENERATE_AND_PLAY_HF(wallet_rpc_gateway_multisig, "6,8-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_and_tx_unlock_time, "5-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below, "4-*");
     GENERATE_AND_PLAY_HF(wallet_rpc_sweep_below_wo_native, "4-*");
@@ -1423,6 +1424,8 @@ static void register_all_tests(bool& stop_on_first_fail, bool& skip_all_till_the
     GENERATE_AND_PLAY_HF(hard_fork_8_gw_input_composition, "6,8-*");
     GENERATE_AND_PLAY_HF(hard_fork_6_gw_to_gw_transfer, "6,8-*");
     GENERATE_AND_PLAY_HF(hard_fork_6_gw_multisig, "6,8-*");
+    GENERATE_AND_PLAY_HF(hard_fork_6_gw_mixed_tx_multisig, "6");
+    // GENERATE_AND_PLAY_HF(hard_fork_8_gw_multisig_size_limits, "8"); // long data-gathering test, on-demand only
 
     GENERATE_AND_PLAY(hf_booster_hf8_activation_basic);
     GENERATE_AND_PLAY(hf_booster_gentime_basic);

@@ -132,3 +132,19 @@ struct hard_fork_6_gw_multisig : public wallet_test
 {
   bool generate(std::vector<test_event_entry>& events) const;
 };
+
+struct hard_fork_6_gw_mixed_tx_multisig : public wallet_test
+{
+  bool generate(std::vector<test_event_entry>& events) const;
+};
+
+struct hard_fork_8_gw_multisig_size_limits : public wallet_test
+{
+  hard_fork_8_gw_multisig_size_limits();
+  bool generate(std::vector<test_event_entry>& events) const;
+  bool c_tx_too_big_for_pool(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+  bool c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+
+protected:
+  mutable std::vector<std::string> m_size_table;
+};

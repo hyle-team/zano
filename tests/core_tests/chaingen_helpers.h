@@ -610,6 +610,17 @@ inline bool is_gw_descriptor_info_owners_equal(const currency::gateway_descripto
 
 //---------------------------------------------------------------
 
+// the gw inputs of a tx with a gw descriptor update are signed over the owner change hash, all others over the gw input hash
+inline bool get_gw_input_hash_to_sign(const currency::transaction& tx, size_t in_index, const crypto::hash& tx_id, crypto::hash& hash_to_sign)
+{
+  const crypto::hash tx_hash_for_input_sig = currency::prepare_prefix_hash_for_sign(tx, in_index, tx_id);
+  CHECK_AND_ASSERT_MES(tx_hash_for_input_sig != currency::null_hash, false, "prepare_prefix_hash_for_sign failed");
+  const currency::gateway_address_descriptor_operation* p_gw_op = currency::get_type_in_variant_container<const currency::gateway_address_descriptor_operation>(tx.extra);
+  const bool is_gw_update = p_gw_op && p_gw_op->operation.type() == typeid(currency::gateway_address_descriptor_operation_update);
+  hash_to_sign = is_gw_update ? crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_hash_for_input_sig) : crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_input_sig);
+  return true;
+}
+
 typedef boost::variant<crypto::secret_key, crypto::eth_secret_key, crypto::slh_dsa_secret_key> gw_owner_secret_key_v;
 
 struct gw_owner_signer
@@ -658,22 +669,11 @@ inline bool sign_gw_inputs_in_tx_multisig(currency::transaction& tx, const crypt
   {
     if (tx.signatures[i].type() != typeid(currency::gateway_sig))
       continue;
-    const crypto::hash tx_hash_for_input_sig = currency::prepare_prefix_hash_for_sign(tx, i, tx_id);
-    CHECK_AND_ASSERT_MES(tx_hash_for_input_sig != currency::null_hash, false, "prepare_prefix_hash_for_sign failed");
-    const crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_input_sig);
+    crypto::hash hash_to_sign{};
+    CHECK_AND_ASSERT_TRUE(get_gw_input_hash_to_sign(tx, i, tx_id, hash_to_sign));
     CHECK_AND_ASSERT_TRUE(generate_gw_owner_multisig(hash_to_sign, signers, boost::get<currency::gateway_sig>(tx.signatures[i]).multisig));
   }
   CHECK_AND_ASSERT_MES(currency::generate_transacion_proofs_witness(tx, tx_secret_key), false, "generate_transacion_proofs_witness failed");
-  return true;
-}
-
-// adds an ownership proof for the gw descriptor update in tx; the tx has to be sealed afterwards
-inline bool add_gw_ownership_proof(currency::transaction& tx, const std::vector<gw_owner_signer>& signers)
-{
-  currency::gateway_address_ownership_proof gaoop{};
-  const crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, get_transaction_hash(tx));
-  CHECK_AND_ASSERT_TRUE(generate_gw_owner_multisig(hash_to_sign, signers, gaoop.multisig));
-  tx.proofs.push_back(gaoop);
   return true;
 }
 
@@ -692,9 +692,8 @@ bool sign_gw_inputs_in_tx(callback_t gw_addr_spend_secrec_key_getter, currency::
       continue;
     const auto& in_v = tx.vin[i];
     CHECKED_GET_SPECIFIC_VARIANT(in_v, const currency::txin_gateway, in_gw, false);
-    crypto::hash tx_hash_for_input_sig = currency::prepare_prefix_hash_for_sign(tx, i, tx_id_for_signing);
-    CHECK_AND_ASSERT_MES(tx_hash_for_input_sig != currency::null_hash, false, "prepare_prefix_hash_for_sign failed");
-    crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_input_sig);
+    crypto::hash hash_to_sign{};
+    CHECK_AND_ASSERT_TRUE(get_gw_input_hash_to_sign(tx, i, tx_id_for_signing, hash_to_sign));
     currency::gateway_sig& gws = boost::get<currency::gateway_sig>(sig);
     crypto::secret_key sk{};
     if (gw_addr_spend_secrec_key_getter(in_gw.gateway_addr, sk))

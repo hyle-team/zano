@@ -32,10 +32,8 @@ static bool sign_gw_inputs(transaction& tx, const crypto::public_key& gw_view_pu
     CHECKED_GET_SPECIFIC_VARIANT(in_v, const txin_gateway, in_gw, false);
     if (in_gw.gateway_addr != gw_view_pub)
       continue;
-    // domain-separated hash for gateway input signature
-    crypto::hash tx_hash_for_input_sig = currency::prepare_prefix_hash_for_sign(tx, i, tx_id);
-    CHECK_AND_ASSERT_MES(tx_hash_for_input_sig != currency::null_hash, false, "prepare_prefix_hash_for_sign failed");
-    crypto::hash hash_to_sign = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_input_sig);
+    crypto::hash hash_to_sign{};
+    CHECK_AND_ASSERT_TRUE(get_gw_input_hash_to_sign(tx, i, tx_id, hash_to_sign));
     crypto::generic_schnorr_sig_s gss{};
     CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig<crypto::gt_G>(hash_to_sign, crypto::point_t(gw_spend_kp.pub), crypto::scalar_t(gw_spend_kp.sec), gss));
     gateway_owner_multisig_item msi{};
@@ -511,7 +509,8 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
     DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(23) }));
 
     // chain C: owner change, alt chain from blk_3r
-    // tx_c_update is a regular tx from alice (no gw in) so pool validates fine
+    // tx_c_update spends the fee from the gw address it updates, signed by the current owner; it takes nonce 1 on chain C, while
+    // chain B (main at this point) has already used it, so the pool would refuse it: it is delivered with its block
     gateway_address_descriptor_operation gwdo_upd{};
     gateway_address_descriptor_operation_update gao_upd{};
     gao_upd.address_id = m_gw_addr_view.pub;
@@ -522,51 +521,30 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
     size_t tx_hardfork_id{};
     uint64_t tx_version = get_tx_version_and_hardfork_id(get_block_height(blk_3r) + 1, m_hardforks, tx_hardfork_id);
 
-    std::unordered_map<crypto::public_key, uint64_t> fee_amounts;
-    fee_amounts[native_coin_asset_id] = TESTS_DEFAULT_FEE;
-    std::vector<tx_source_entry> sources;
-    r = fill_tx_sources(sources, events, blk_3r, alice_acc.get_keys(), fee_amounts, 0, std::vector<tx_source_entry>(), fts_default);
-    CHECK_AND_ASSERT_MES(r, false, "fill_tx_sources for owner change failed");
-
-    std::unordered_map<crypto::public_key, uint64_t> found_amounts;
-    get_sources_total_amount(sources, found_amounts);
-    uint64_t change = found_amounts[native_coin_asset_id] - TESTS_DEFAULT_FEE;
-
-    std::vector<tx_destination_entry> dests;
-    if (change > 0)
-      dests.emplace_back(change, alice_acc.get_public_address());
-
-    // HF4+ for req CURRENCY_TX_MIN_ALLOWED_OUTS outs
-    if (dests.size() < CURRENCY_TX_MIN_ALLOWED_OUTS && !dests.empty())
-    {
-      tx_destination_entry de = dests.back();
-      dests.pop_back();
-      size_t items_to_add = CURRENCY_TX_MIN_ALLOWED_OUTS - dests.size();
-      currency::decompose_amount_randomly(de.amount, [&](uint64_t amount)
-      {
-        de.amount = amount;
-        dests.push_back(de);
-      }, items_to_add);
-    }
-
-    transaction tx_c_update{};
-    crypto::secret_key tx_key{};
-    r = construct_tx(alice_acc.get_keys(), sources, dests, std::vector<extra_v>({ gwdo_upd }), empty_attachment, tx_c_update, tx_version, tx_hardfork_id, tx_key, 0);
+    finalize_tx_param ftp{};
+    tx_source_entry& tse = ftp.sources.emplace_back();
+    tse.gateway_origin = m_gw_addr_view.pub;
+    tse.asset_id = native_coin_asset_id;
+    tse.amount = TESTS_DEFAULT_FEE;
+    tse.nonce = CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER;
+    ftp.crypt_address.view_public_key = m_gw_addr_view.pub;
+    ftp.crypt_address.spend_public_key = m_gw_addr_view.pub;
+    ftp.spend_pub_key = m_gw_addr_view.pub;
+    ftp.tx_outs_attr = CURRENCY_TO_KEY_OUT_RELAXED;
+    ftp.tx_version = tx_version;
+    ftp.tx_hardfork_id = tx_hardfork_id;
+    ftp.extra.push_back(gwdo_upd);
+    finalized_tx ft{};
+    r = construct_tx(account_keys{}, ftp, ft);
     CHECK_AND_ASSERT_MES(r, false, "construct_tx for owner change failed");
+    transaction tx_c_update = ft.tx;
+    r = sign_gw_inputs(tx_c_update, m_gw_addr_view.pub, m_gw_addr_spend);
+    CHECK_AND_ASSERT_MES(r, false, "sign_gw_inputs failed");
 
-    // add ownership proof signed by current owner over the domain-separated hash
-    gateway_address_ownership_proof gaoop{};
-    crypto::hash tx_hash = get_transaction_hash(tx_c_update);
-    crypto::hash hash_to_sign_ownership = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_hash);
-    crypto::generic_schnorr_sig_s gss{};
-    CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig<crypto::gt_G>(hash_to_sign_ownership, crypto::point_t(m_gw_addr_spend.pub), crypto::scalar_t(m_gw_addr_spend.sec), gss));
-    gateway_owner_multisig_item msi{};
-    msi.sig = gss;
-    gaoop.multisig.push_back(msi);
-    tx_c_update.proofs.push_back(gaoop);
-
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
     ADD_CUSTOM_EVENT(events, tx_c_update);
     MAKE_NEXT_BLOCK_TX1(events, blk_c1, blk_3r, miner_acc, tx_c_update);
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
     // C: 1 block from split (alt chain, B still main with 2)
 
     // make C main BEFORE submitting tx_c_spend to pool
@@ -575,17 +553,14 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
     MAKE_NEXT_BLOCK(events, blk_c3, blk_c2, miner_acc);
     // C: 3 blocks from split > B: 2 blocks => C is now main, owner change is in effect
 
-    // now tx_c_spend (signed by new owner) will pass pool validation
-    // tx_b_spend returned to the pool when chain B was popped, and it still holds the same gw nonce there (although it is signed by the old owner
-    // and can't be confirmed in chain C), so tx_c_spend has to replace it by fee
+    // now tx_c_spend (signed by new owner) will pass pool validation; tx_c_update took nonce 1 on chain C, so this is nonce 2
     transaction tx_c_spend{};
-    r = construct_gw_spend_tx(m_hardforks, events, blk_c3, alice_acc, m_gw_addr_view.pub, m_gw_addr_new_spend, MK_TEST_COINS(5), CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER, bob_acc.get_public_address(), tx_c_spend, // the first spend on chain C: tx_c_update has no gw inputs and takes no nonce
-      TESTS_DEFAULT_FEE + TX_DEFAULT_FEE);
+    r = construct_gw_spend_tx(m_hardforks, events, blk_c3, alice_acc, m_gw_addr_view.pub, m_gw_addr_new_spend, MK_TEST_COINS(5), CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER + 1, bob_acc.get_public_address(), tx_c_spend);
     CHECK_AND_ASSERT_MES(r, false, "construct_gw_spend_tx C failed");
     ADD_CUSTOM_EVENT(events, tx_c_spend);
     MAKE_NEXT_BLOCK_TX1(events, blk_c4, blk_c3, miner_acc, tx_c_spend);
-    // C: 4 blocks from split, gw balance: 30 - 5 = 25
-    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(25) }));
+    // C: 4 blocks from split, gw balance: 30 - 1 (owner change fee) - 5 = 24
+    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(24) }));
 
     //switch back to B
     MAKE_NEXT_BLOCK(events, blk_b3, blk_b2, miner_acc);
@@ -595,8 +570,11 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
     DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(23) }));
 
     // B: spend 3 with old owner (B is main, old owner valid for pool)
+    // tx_c_spend returned to the pool when chain C was popped, and it still holds nonce 2 there (although it is signed by the new owner
+    // and can't be confirmed in chain B), so tx_b_spend2 has to replace it by fee
     transaction tx_b_spend2{};
-    r = construct_gw_spend_tx(m_hardforks, events, blk_b5, alice_acc, m_gw_addr_view.pub, m_gw_addr_spend, MK_TEST_COINS(3), CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER + 1, bob_acc.get_public_address(), tx_b_spend2);
+    r = construct_gw_spend_tx(m_hardforks, events, blk_b5, alice_acc, m_gw_addr_view.pub, m_gw_addr_spend, MK_TEST_COINS(3), CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER + 1, bob_acc.get_public_address(), tx_b_spend2,
+      TESTS_DEFAULT_FEE + TX_DEFAULT_FEE);
     CHECK_AND_ASSERT_MES(r, false, "construct_gw_spend_tx B2 failed");
     ADD_CUSTOM_EVENT(events, tx_b_spend2);
     MAKE_NEXT_BLOCK_TX1(events, blk_b6, blk_b5, miner_acc, tx_b_spend2);
@@ -608,18 +586,16 @@ bool gw_addr_altchain_owner_change::generate(std::vector<test_event_entry>& even
     MAKE_NEXT_BLOCK(events, blk_c6, blk_c5, miner_acc);
     MAKE_NEXT_BLOCK(events, blk_c7, blk_c6, miner_acc);
     // C: 7 blocks from split > B: 6 blocks => C is main, new owner is active
-    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(25) }));
+    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(24) }));
 
-    // C: spend 8 with new owner (C is main, new owner valid for pool)
-    // the same story: tx_b_spend2 returned to the pool with the same gw nonce, tx_c_spend2 replaces it by fee
+    // C: spend 8 with new owner (C is main, new owner valid for pool), nonce 3 on chain C
     transaction tx_c_spend2{};
-    r = construct_gw_spend_tx(m_hardforks, events, blk_c7, alice_acc, m_gw_addr_view.pub, m_gw_addr_new_spend, MK_TEST_COINS(8), CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER + 1, bob_acc.get_public_address(), tx_c_spend2,
-      TESTS_DEFAULT_FEE + TX_DEFAULT_FEE);
+    r = construct_gw_spend_tx(m_hardforks, events, blk_c7, alice_acc, m_gw_addr_view.pub, m_gw_addr_new_spend, MK_TEST_COINS(8), CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER + 2, bob_acc.get_public_address(), tx_c_spend2);
     CHECK_AND_ASSERT_MES(r, false, "construct_gw_spend_tx C2 failed");
     ADD_CUSTOM_EVENT(events, tx_c_spend2);
     MAKE_NEXT_BLOCK_TX1(events, blk_c8, blk_c7, miner_acc, tx_c_spend2);
-    // C: 8 blocks from split, gw balance: 25 - 8 = 17
-    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(17) }));
+    // C: 8 blocks from split, gw balance: 24 - 8 = 16
+    DO_CALLBACK_PARAMS_STR(events, "check_gw_balance", t_serializable_object_to_blob(gw_address_balance_check_param{ m_gw_addr_view.pub, MK_TEST_COINS(16) }));
   }
 
   DO_CALLBACK(events, "c1");

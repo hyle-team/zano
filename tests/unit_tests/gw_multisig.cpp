@@ -83,6 +83,21 @@ namespace
     msi.sig = sig;
     return msi;
   }
+  // key bytes don't matter for the size of a tx, only the key types and counts do
+  gateway_address_descriptor_base make_descriptor(size_t slh_dsa_keys, size_t schnorr_keys, uint8_t minimum_sigs)
+  {
+    gateway_address_descriptor_base gadb{};
+    for(size_t i = 0; i < slh_dsa_keys; ++i)
+    {
+      crypto::slh_dsa_public_key pk{};
+      crypto::generate_random_bytes(sizeof pk.data, pk.data);
+      gadb.owner_keys.push_back(pk);
+    }
+    for(size_t i = 0; i < schnorr_keys; ++i)
+      gadb.owner_keys.push_back(keypair::generate().pub);
+    gadb.minimum_sigs = minimum_sigs;
+    return gadb;
+  }
 } // namespace
 
 //
@@ -203,4 +218,20 @@ TEST(gw_multisig, verify_bad_sigs)
   ASSERT_FALSE(verify_gateway_multisig(m, gadb, { make_schnorr_item(0, keypair::generate().sec), make_eth_item(1) }));
   ASSERT_FALSE(verify_gateway_multisig(m, gadb, { make_schnorr_item(0, get_test_owners().schnorr.sec, other_m), make_eth_item(1) }));
   ASSERT_FALSE(verify_gateway_multisig(m, gadb, { make_eth_item(1), make_schnorr_item(2, get_test_owners().schnorr.sec) })); // owner #2 is an SLH-DSA key
+}
+
+//
+// descriptors whose owners could no longer fit their signatures into a gw tx
+//
+
+TEST(gw_multisig, future_limits)
+{
+  ASSERT_TRUE(validate_gateway_descriptor_future_limits(make_descriptor(12, 1, 13)));
+  ASSERT_FALSE(validate_gateway_descriptor_future_limits(make_descriptor(13, 1, 14)));
+
+  // only min(minimum_sigs, SLH-DSA keys) SLH-DSA signatures are counted
+  ASSERT_TRUE(validate_gateway_descriptor_future_limits(make_descriptor(13, 0, 12)));
+
+  // small signatures add up too
+  ASSERT_FALSE(validate_gateway_descriptor_future_limits(make_descriptor(12, 243, 255)));
 }
