@@ -1266,6 +1266,13 @@ namespace currency
       return true;
     }
 
+    if (!validate_gateway_descriptor_future_limits(gao_upd.descriptor))
+    {
+      res.status = API_RETURN_CODE_BAD_ARG;
+      res.status_error = "gateway operation descriptor is out of limits (perhaps, multisig pubkeys count)";
+      return true;
+    }
+
     gateway_address_descriptor_operation gwdo{};
     gwdo.operation = gao_upd;
 

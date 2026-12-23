@@ -286,6 +286,7 @@ namespace currency
   void replace_asset_ticker_and_full_name_if_invalid(asset_descriptor_base& adb, const crypto::public_key& asset_id);
   bool validate_gateway_descriptor_base(const gateway_address_descriptor_base& gadb);
   bool validate_gateway_descriptor_operation(const gateway_address_descriptor_operation& gado);
+  bool validate_gateway_descriptor_future_limits(const gateway_address_descriptor_base &gadb);
 
   //---------------------------------------------------------------
   bool construct_miner_tx(size_t height, size_t median_size, const boost::multiprecision::uint128_t& already_generated_coins, 

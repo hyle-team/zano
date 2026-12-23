@@ -6292,6 +6292,9 @@ void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGI
   r = validate_gateway_descriptor_base(operation_register.descriptor);
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "gateway descriptor is invalid");
 
+  r = validate_gateway_descriptor_future_limits(operation_register.descriptor);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "gateway operation descriptor is out of limits (perhaps, multisig pubkeys count)");
+
   operation_register.view_pub_key = req.view_pub_key;
   gateway_operation.operation = operation_register;
 
