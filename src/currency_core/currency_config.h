@@ -10,7 +10,7 @@
 #ifndef TESTNET
 #define CURRENCY_FORMATION_VERSION                      84
 #else
-#define CURRENCY_FORMATION_VERSION                      103
+#define CURRENCY_FORMATION_VERSION                      104
 #endif
 
 #define CURRENCY_GENESIS_NONCE                          (CURRENCY_FORMATION_VERSION + 101011010121) //bender's nightmare
@@ -349,17 +349,17 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define ZANO_HARDFORK_02_AFTER_HEIGHT                   0
 #define ZANO_HARDFORK_03_AFTER_HEIGHT                   0
 
-#define ZANO_HARDFORK_04_AFTER_HEIGHT                   850
-#define ZANO_HARDFORK_04_TIMESTAMP_ACTUAL               1778000000ull // 2026-05-05 16:53:20 UTC
+#define ZANO_HARDFORK_04_AFTER_HEIGHT                   333
+#define ZANO_HARDFORK_04_TIMESTAMP_ACTUAL               1798160461ull // 2026-12-25 01:01:01 UTC
 
-#define ZANO_HARDFORK_05_AFTER_HEIGHT                   851
-#define ZANO_HARDFORK_05_MIN_BUILD_VER                  474
+#define ZANO_HARDFORK_05_AFTER_HEIGHT                   334
+#define ZANO_HARDFORK_05_MIN_BUILD_VER                  611
 
-#define ZANO_HARDFORK_06_AFTER_HEIGHT                   1050
-#define ZANO_HARDFORK_06_MIN_BUILD_VER                  474
+#define ZANO_HARDFORK_06_AFTER_HEIGHT                   334
+#define ZANO_HARDFORK_06_MIN_BUILD_VER                  611
 
-#define ZANO_HARDFORK_07_AFTER_HEIGHT                   500000
-#define ZANO_HARDFORK_07_MIN_BUILD_VER                  600
+#define ZANO_HARDFORK_07_AFTER_HEIGHT                   334
+#define ZANO_HARDFORK_07_MIN_BUILD_VER                  611
 
 #  define ZANO_HARDFORK_BOOSTER_UNAWARE_MAX_HEIGHT 5000000000
 
