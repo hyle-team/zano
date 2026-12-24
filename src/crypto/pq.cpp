@@ -74,6 +74,21 @@ bool generate_slh_dsa_keypair(slh_dsa_secret_key& sk, slh_dsa_public_key& pk) no
   }
 }
 
+
+bool is_slh_dsa_pub_key_valid_nonzero(const slh_dsa_public_key& pk) noexcept
+{
+  // any 32 bytes are valid SLH-DSA public key, so here we only check for all zeroes for foolproof needs only
+  static_assert(sizeof pk.data == 32, "size missmatch");
+  try
+  {
+    return pk != slh_dsa_public_key{};
+  }
+  catch(...)
+  {
+    return false;
+  }
+}
+
 EVP_PKEY* load_slh_dsa_secret_key_from_64_bytes(const uint8_t* raw_sk_64)
 {
     EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_from_name(nullptr, ALGORITHM_NAME, nullptr);

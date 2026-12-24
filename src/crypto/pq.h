@@ -40,8 +40,10 @@ namespace crypto
     uint8_t data[7856];
   };
 
-  bool generate_slh_dsa_keypair(slh_dsa_secret_key& sk, slh_dsa_public_key& pk) noexcept;
   bool generate_slh_dsa_keypair_from_seed(const slh_dsa_seed& seed, slh_dsa_secret_key& sk, slh_dsa_public_key& pk) noexcept;
+  bool generate_slh_dsa_keypair(slh_dsa_secret_key& sk, slh_dsa_public_key& pk) noexcept;
+
+  bool is_slh_dsa_pub_key_valid_nonzero(const slh_dsa_public_key& pk) noexcept;
 
   bool generate_slh_dsa_signature(const hash& m, const slh_dsa_secret_key& sk, slh_dsa_signature& sig) noexcept;
 

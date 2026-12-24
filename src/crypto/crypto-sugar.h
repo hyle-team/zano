@@ -10,6 +10,7 @@
 #include "crypto.h"
 #include "eth_signature.h"
 #include "eddsa_signature.h"
+#include "pq.h"
 
 namespace crypto
 {
@@ -1505,6 +1506,12 @@ namespace crypto
   inline bool is_pub_key_valid_nonzero(const eth_public_key& pk)
   {
     return is_eth_pub_key_valid_nonzero(pk);
+  }
+
+  template<>
+  inline bool is_pub_key_valid_nonzero(const slh_dsa_public_key& pk)
+  {
+    return is_slh_dsa_pub_key_valid_nonzero(pk);
   }
 
 } // namespace crypto
