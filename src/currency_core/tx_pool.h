@@ -52,6 +52,7 @@ namespace currency
       uint64_t last_failed_height;
       crypto::hash last_failed_id;
       time_t receive_time;
+      crypto::hash raw_tx_hash = null_hash;
 
       BEGIN_SERIALIZE_OBJECT()
         FIELD(tx)
@@ -63,7 +64,8 @@ namespace currency
         FIELD(last_failed_height)
         FIELD(last_failed_id)
         FIELD(receive_time)
-        END_SERIALIZE()
+        FIELD(raw_tx_hash)
+      END_SERIALIZE()
 
     };
 
@@ -91,7 +93,7 @@ namespace currency
     bool add_tx(const transaction &tx, const crypto::hash &id, uint64_t blob_size, tx_verification_context& tvc, bool kept_by_block, bool from_core = false);
     bool add_tx(const transaction &tx, tx_verification_context& tvc, bool kept_by_block, bool from_core = false);
 
-    bool do_insert_transaction(const transaction &tx, const crypto::hash &id, uint64_t blob_size, bool kept_by_block, uint64_t fee, const crypto::hash& max_used_block_id, uint64_t max_used_block_height, bool from_core);
+    bool do_insert_transaction(const transaction &tx, const crypto::hash &id, uint64_t blob_size, bool kept_by_block, uint64_t fee, const crypto::hash& max_used_block_id, uint64_t max_used_block_height, bool from_core, tx_verification_context& tvc);
     //gets tx and remove it from pool
     bool take_tx(const crypto::hash &id, transaction &tx, size_t& blob_size, uint64_t& fee);
     bool remove_tx(const crypto::hash& id);
@@ -150,7 +152,8 @@ namespace currency
 
     void remove_incompatible_txs(); // made public to be called after the BCS is loaded and hardfork info is ready
 
-    bool is_tx_blacklisted(const crypto::hash& id) const;
+    bool is_tx_raw_id_blacklisted(const currency::transaction& tx) const;
+    bool is_tx_raw_id_blacklisted(const crypto::hash& raw_tx_id) const;
     uint64_t get_next_available_nonce_for_gw(const currency::gateway_address_id_type& addr) const;
 
 #ifdef TX_POOL_USE_UNSECURE_TEST_FUNCTIONS
@@ -160,12 +163,12 @@ namespace currency
     void set_cli_flag_use_partial_tx_proof_validation(bool value) { m_use_partial_tx_proof_validation = value; } // made for tests, reflect CLI option
 
   private:
-    bool on_tx_add(crypto::hash tx_id, const transaction& tx, bool kept_by_block, bool from_core);
+    bool on_tx_add(crypto::hash tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc);
     bool on_tx_remove(const crypto::hash &tx_id, const transaction& tx, bool kept_by_block);
     bool insert_key_images(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block);
     bool remove_key_images(const crypto::hash &tx_id, const transaction& tx, bool kept_by_block);
-    bool check_nonce_and_fee_for_gw_address(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core) const;
-    bool insert_nonce_for_gw_address(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core);
+    bool check_nonce_and_fee_for_gw_address(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc) const;
+    bool insert_nonce_for_gw_address(const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc);
 
     bool remove_nonce(const crypto::hash &tx_id, const transaction& tx, bool kept_by_block);
     bool insert_alias_info(const transaction& tx);
@@ -212,15 +215,20 @@ namespace currency
     bool fill_template_with_gw_transactions(fill_block_template_context& context, std::list<txv>& txs_v_selected);
     bool load_txs_from_ids_and_sort(std::list<txv>& txs_v, bool exclude_gw);
     bool verify_candidate_entries(std::list<txv>& txs_v, fill_block_template_context& context);
+
+    bool is_raw_tx_id_cached_as_natrive_to_pool(const crypto::hash& raw_id) const;
+    bool add_raw_tx_id_cached_as_natrive_to_pool(const crypto::hash& raw_id);
+
     
     template<bool do_actual_insert_nonce, class self_t>
-    static bool validate_and_process_nonce(self_t& self, const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core);
+    static bool validate_and_process_nonce(self_t& self, const crypto::hash& tx_id, const transaction& tx, bool kept_by_block, bool from_core, const tx_verification_context& tvc);
     
     typedef tools::db::cached_key_value_accessor<crypto::hash, tx_details, true, false> transactions_container;
     typedef tools::db::cached_key_value_accessor<crypto::hash, bool, false, false> hash_container; 
     typedef tools::db::cached_key_value_accessor<uint64_t, uint64_t, false, true> solo_options_container;
     typedef tools::db::cached_key_value_accessor<std::string, bool, false, false> aliases_container; 
     typedef tools::db::cached_key_value_accessor<account_public_address, bool, false, false> address_to_aliases_container;
+    typedef tools::db::cached_key_value_accessor<crypto::hash, time_t, true, false> raw_transactions_cache;
 
 
     //main accessor
@@ -229,6 +237,8 @@ namespace currency
     //containers
 
     transactions_container m_db_transactions;
+    raw_transactions_cache m_db_raw_native_txs_cache;  // transactions that naturally came to the pool, not via blockchain reorg or alt block, and are not blacklisted
+                                                       // raw ids stored in this table until CURRENCY_MEMPOOL_TX_LIVETIME 
     hash_container  m_db_black_tx_list;
     aliases_container m_db_alias_names;
     address_to_aliases_container m_db_alias_addresses;

@@ -943,8 +943,21 @@ namespace epee
         bool invoke(const std::string& uri, const std::string& method, const std::string& body, const http_response_info** ppresponse_info = nullptr, const fields_list& additional_params = fields_list()) override { return m_pclient->invoke(uri, method, body, ppresponse_info, additional_params); }
         bool invoke_post(const std::string& uri, const std::string& body, const http_response_info** ppresponse_info = nullptr, const fields_list& additional_params = fields_list()) override { return m_pclient->invoke_post(uri, body, ppresponse_info, additional_params); }
         uint64_t get_download_speed() const { return m_pclient->get_download_speed(); }
+        // Replaces the underlying client with the given one, which then serves both http and https urls.
+        // An empty pointer brings the regular http client back.
+        void set_custom_client(std::shared_ptr<i_http_client> pclient)
+        {
+          m_is_custom_client = static_cast<bool>(pclient);
+          m_is_ssl = false;
+          if (pclient)
+            m_pclient = pclient;
+          else
+            m_pclient.reset(new http_simple_client());
+        }
         void set_is_ssl(bool is_ssl)
         {
+          if (m_is_custom_client)
+            return;
           if (m_is_ssl != is_ssl)
           {
             if (is_ssl)
@@ -960,6 +973,7 @@ namespace epee
         }
       private:
         bool m_is_ssl = false;
+        bool m_is_custom_client = false;
         std::shared_ptr<i_http_client> m_pclient;
       };
 

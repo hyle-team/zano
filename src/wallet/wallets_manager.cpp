@@ -69,7 +69,7 @@ wallets_manager::wallets_manager():m_pview(&m_view_stub),
                                  m_rpc_server(m_ccore, m_p2psrv, m_offers_service),
                                  m_rpc_proxy(new tools::core_fast_rpc_proxy(m_rpc_server)),
                                  m_offers_service(nullptr),
-                                 m_wallet_rpc_server(this),
+                                 m_wallet_rpc_server(this, this),
 #else 
                                  m_rpc_proxy(new tools::default_http_core_proxy()),
 #endif                            
@@ -78,6 +78,9 @@ wallets_manager::wallets_manager():m_pview(&m_view_stub),
                                  m_wallet_id_counter(0),
                                  m_ui_opt(AUTO_VAL_INIT(m_ui_opt)), 
                                  m_remote_node_mode(false),
+                                 m_daemon_idle_update_time_ms(DAEMON_IDLE_UPDATE_TIME_MS),
+                                 m_wallet_worker_idle_time_ms(WALLET_WORKER_IDLE_TIME_MS),
+                                 m_assets_whitelist_download(true),
                                  m_is_pos_allowed(false),
                                  m_qt_logs_enbaled(false), 
                                  m_dont_save_wallet_at_stop(false), 
@@ -386,6 +389,8 @@ bool wallets_manager::init(view::i_view* pview_handler)
     m_remote_node_mode = true;
     auto proxy_ptr = new tools::default_http_core_proxy();
     proxy_ptr->set_connectivity(HTTP_PROXY_TIMEOUT,  HTTP_PROXY_ATTEMPTS_COUNT);
+    if (m_daemon_http_transport_factory)
+      proxy_ptr->set_http_transport(m_daemon_http_transport_factory());
     m_rpc_proxy.reset(proxy_ptr);
     m_rpc_proxy->set_connection_addr(m_daemon_address);
     m_pproxy_diganostic_info = m_rpc_proxy->get_proxy_diagnostic_info();
@@ -648,9 +653,8 @@ bool wallets_manager::init_local_daemon()
 
   m_ui_opt.rpc_port = m_rpc_server.get_bound_port();
 
-
   //chain calls to rpc server
-  m_prpc_chain_handler = &m_wallet_rpc_server;
+  //m_prpc_chain_handler = &m_wallet_rpc_server;
   //disable this for main net until we get full support of authentication with network
 
   LOG_PRINT_L0("Starting core rpc server...");
@@ -685,7 +689,7 @@ std::string wallets_manager::setup_wallet_rpc(const std::string& jwt_secret)
   //if(!m_wallet_rpc_server.get_jwt_secret().size() ) 
   m_wallet_rpc_server.set_jwt_secret(jwt_secret);
 
-  m_rpc_server.set_rpc_chain_handler(this);
+  m_rpc_server.set_rpc_chain_handler(&m_wallet_rpc_server);
 #endif
   return WALLET_RPC_STATUS_OK;
 }
@@ -913,7 +917,7 @@ void wallets_manager::loop()
     }
     {
       std::unique_lock<std::mutex> lk(m_stop_singal_sent_mutex);
-      m_stop_singal_sent_mutex_cv.wait_for(lk, std::chrono::milliseconds(DAEMON_IDLE_UPDATE_TIME_MS), [&] {return m_stop_singal_sent.load(); });
+      m_stop_singal_sent_mutex_cv.wait_for(lk, std::chrono::milliseconds(m_daemon_idle_update_time_ms.load()), [&] {return m_stop_singal_sent.load(); });
     }
   }
 }
@@ -926,6 +930,7 @@ void wallets_manager::init_wallet_entry(wallet_vs_options& wo, uint64_t id)
   wo.stop_for_refresh = false;
   wo.plast_daemon_height = &m_last_daemon_height;
   wo.plast_daemon_network_state = &m_last_daemon_network_state;
+  wo.pworker_idle_time_ms = &m_wallet_worker_idle_time_ms;
   //wo.plast_daemon_is_disconnected = &(m_rpc_proxy->get_proxy_diagnostic_info().last_daemon_is_disconnected;
   wo.m_pproxy_diagnostig_info = m_rpc_proxy->get_proxy_diagnostic_info();
   wo.pview = m_pview;  
@@ -956,6 +961,17 @@ void wallets_manager::init_wallet_entry(wallet_vs_options& wo, uint64_t id)
   }
   
   //wo.w->get()->set_disable_tor_relay(!m_use_tor);
+}
+
+void wallets_manager::init_wallet_remote_node_connection(tools::wallet2& w)
+{
+  if (m_daemon_http_transport_factory)
+  {
+    std::shared_ptr<tools::default_http_core_proxy> proxy_ptr(new tools::default_http_core_proxy());
+    proxy_ptr->set_http_transport(m_daemon_http_transport_factory());
+    w.set_core_proxy(proxy_ptr);
+  }
+  w.init(m_daemon_address);
 }
 
 
@@ -1147,13 +1163,14 @@ std::string wallets_manager::open_wallet(const std::wstring& path, const std::st
 
   std::shared_ptr<tools::wallet2> w(new tools::wallet2());
   w->set_use_deffered_global_outputs(m_use_deffered_global_outputs);
+  w->set_assets_whitelist_download(m_assets_whitelist_download);
   owr.wallet_id = m_wallet_id_counter++;
 
   std::shared_ptr<i_wallet_to_i_backend_adapter> w_cb{new i_wallet_to_i_backend_adapter(this, owr.wallet_id, w)};
   w->callback(w_cb);
   if (m_remote_node_mode)
   {
-    w->init(m_daemon_address);
+    init_wallet_remote_node_connection(*w);
     //w->set_core_proxy(m_rpc_proxy);
   }
   else
@@ -1290,13 +1307,14 @@ std::string wallets_manager::generate_wallet(const std::wstring& path, const std
 {
   std::shared_ptr<tools::wallet2> w(new tools::wallet2());
   w->set_use_deffered_global_outputs(m_use_deffered_global_outputs);
+  w->set_assets_whitelist_download(m_assets_whitelist_download);
   w->set_votes_config_path(m_data_dir + "/" + CURRENCY_VOTING_CONFIG_DEFAULT_FILENAME);
   owr.wallet_id = m_wallet_id_counter++;
   std::shared_ptr<i_wallet_to_i_backend_adapter> w_cb{new i_wallet_to_i_backend_adapter(this, owr.wallet_id, w)};
   w->callback(w_cb);
   if (m_remote_node_mode)
   {
-    w->init(m_daemon_address);
+    init_wallet_remote_node_connection(*w);
     //w->set_core_proxy(m_rpc_proxy);
   }
   else
@@ -1407,13 +1425,14 @@ std::string wallets_manager::restore_wallet(const std::wstring& path, const std:
 {
   std::shared_ptr<tools::wallet2> w(new tools::wallet2());
   w->set_use_deffered_global_outputs(m_use_deffered_global_outputs);
+  w->set_assets_whitelist_download(m_assets_whitelist_download);
   w->set_votes_config_path(m_data_dir + "/" + CURRENCY_VOTING_CONFIG_DEFAULT_FILENAME);
   owr.wallet_id = m_wallet_id_counter++;
   std::shared_ptr<i_wallet_to_i_backend_adapter> w_cb{new i_wallet_to_i_backend_adapter(this, owr.wallet_id, w)};
   w->callback(w_cb);
   if (m_remote_node_mode)
   {
-    w->init(m_daemon_address);
+    init_wallet_remote_node_connection(*w);
     //w->set_core_proxy(m_rpc_proxy);
   }
   else
@@ -1742,10 +1761,27 @@ bool wallets_manager::get_is_remote_daemon_connected()
   return tools::get_is_remote_daemon_connected_from_diag_info(m_pproxy_diganostic_info);
 }
 
+bool wallets_manager::get_is_server_incompatible()
+{
+  if (m_pproxy_diganostic_info->incompatible_server)
+    return true;
+
+  // It is a wallet that compares the hardforks of the daemon with the ones it supports, and it puts the result
+  // into the diagnostic info of its own proxy: every wallet talks to the daemon through a proxy of its own.
+  SHARED_CRITICAL_REGION_LOCAL(m_wallets_lock);
+  for (auto& wallet_entry : m_wallets)
+  {
+    std::shared_ptr<tools::i_core_proxy> proxy_ptr = wallet_entry.second.w.unlocked_get()->get_core_proxy();
+    if (proxy_ptr && proxy_ptr->get_proxy_diagnostic_info()->incompatible_server)
+      return true;
+  }
+  return false;
+}
+
 std::string wallets_manager::get_connectivity_status()
 {
   view::general_connectivity_info gci{};
-  if (m_pproxy_diganostic_info->incompatible_server)
+  if (get_is_server_incompatible())
   {
     gci.is_online = false;
     gci.last_daemon_is_disconnected = true;
@@ -2061,6 +2097,10 @@ std::string wallets_manager::run_wallet(uint64_t wallet_id)
   GET_WALLET_OPT_BY_ID(wallet_id, wo);
   if (!wo.major_stop && !wo.miner_thread.joinable())
   {
+    // The worker begins with a refresh, and the wallet is busy until the worker says it is in sync.
+    // The flag is set here and not only in the worker, otherwise a request that comes before the thread
+    // gets its first time slice is answered as if the wallet were in sync.
+    wo.w_cb->long_refresh_in_progress = true;
     wo.miner_thread = std::thread(boost::bind(&wallets_manager::wallet_vs_options::worker_func, &wo));
   }  
   return API_RETURN_CODE_OK;
@@ -2245,18 +2285,16 @@ bool wallets_manager::on_mw_select_wallet(uint64_t wallet_id)
 }
 
 
-bool wallets_manager::on_mw_get_wallets(const tools::wallet_public::COMMAND_MW_GET_WALLETS::request& req, tools::wallet_public::COMMAND_MW_GET_WALLETS::response& res, epee::json_rpc::error& er, epee::net_utils::connection_context_base& cntx)
+void wallets_manager::get_wallets(std::vector<tools::wallet_public::wallet_entry_info>& wallets)
 {
   SHARED_CRITICAL_REGION_LOCAL(m_wallets_lock);
-  this->on_mw_get_wallets(res.wallets);
-  return true;
+  this->on_mw_get_wallets(wallets);
 }
-bool wallets_manager::on_mw_select_wallet(const tools::wallet_public::COMMAND_MW_SELECT_WALLET::request& req, tools::wallet_public::COMMAND_MW_SELECT_WALLET::response& res, epee::json_rpc::error& er, epee::net_utils::connection_context_base& cntx)
+
+bool wallets_manager::select_wallet(uint64_t wallet_id)
 {
   SHARED_CRITICAL_REGION_LOCAL(m_wallets_lock);
-  this->on_mw_select_wallet(req.wallet_id);
-  res.status = API_RETURN_CODE_OK;
-  return true;
+  return this->on_mw_select_wallet(wallet_id);
 }
 
 void wallets_manager::lock() 
@@ -2307,10 +2345,17 @@ void wallets_manager::wallet_vs_options::worker_func()
   wsi.wallet_state = view::wallet_status_info::wallet_state_synchronizing;
   w_cb->long_refresh_in_progress = true;
 
+  // one idle period of the worker, see wallets_manager::set_wallet_worker_idle_time(); never zero, to avoid busy loop
+  auto idle_sleep = [this]()
+  {
+    const uint64_t idle_time_ms = pworker_idle_time_ms->load();
+    boost::this_thread::sleep_for(boost::chrono::milliseconds(idle_time_ms != 0 ? idle_time_ms : 1));
+  };
+
   while (!major_stop)
   {
     // as not every path in the loop is guaranteed to sleep if it's at the end, we need to put sleep here to avoid busy loop
-    boost::this_thread::sleep_for(boost::chrono::milliseconds(100));
+    idle_sleep();
     stop_for_refresh = false;
     if(major_stop)
       break;
@@ -2357,7 +2402,7 @@ void wallets_manager::wallet_vs_options::worker_func()
           if((stop_for_refresh && !major_stop) || (*plast_daemon_height >= last_wallet_synch_height && *plast_daemon_height - last_wallet_synch_height > 3))
           {            
             // something wrong with the refresh, let's wait a bit and try again
-            for(size_t i = 0; i < 50 && !major_stop; ++i) boost::this_thread::sleep_for(boost::chrono::milliseconds(100));
+            for(size_t i = 0; i < 50 && !major_stop; ++i) idle_sleep();
 
             continue;
           }
@@ -2414,13 +2459,13 @@ void wallets_manager::wallet_vs_options::worker_func()
     }
     catch (const tools::error::daemon_busy& /*e*/)
     {
-      boost::this_thread::sleep_for(boost::chrono::milliseconds(100));
+      idle_sleep();
       continue;
     }
 
     catch (const tools::error::no_connection_to_daemon& /*e*/)
     {
-      boost::this_thread::sleep_for(boost::chrono::milliseconds(100));
+      idle_sleep();
       continue;
     }
 

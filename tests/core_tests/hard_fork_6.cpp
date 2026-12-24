@@ -2402,10 +2402,14 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
     DO_CALLBACK(events, "mark_invalid_block");
     MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_main, blk_6, miner_acc, std::list<transaction>({ tx }));
 
-    if (!pool_accepts)
+    if (pool_accepts)
     {
-      ADD_CUSTOM_EVENT(events, tx);
+      // the tx failed as a part of a block, so it is blacklisted and removed from the pool
+      DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+      events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
     }
+    // the alt block carries the tx itself (as a block from the network does)
+    ADD_CUSTOM_EVENT(events, tx);
     if (alt_accepts)
     {
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_5, miner_acc, std::list<transaction>({ tx }));
@@ -2419,14 +2423,7 @@ bool hard_fork_6_gw_bad_ins_outs_base::generate(std::vector<test_event_entry>& e
       MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_5, miner_acc, std::list<transaction>({ tx }));
     }
 
-    if (pool_accepts)
-    {
-      DO_CALLBACK(events, "clear_tx_pool");
-    }
-    else
-    {
-      events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-    }
+    events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
     DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
     DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_6));
     check_gw_balances_untouched();
@@ -2918,9 +2915,13 @@ bool hard_fork_6_gw_reorg_refund_overflow::generate(std::vector<test_event_entry
   MAKE_NEXT_BLOCK(events, blk_11b, blk_10b, miner_acc);
   MAKE_NEXT_BLOCK(events, blk_12b, blk_11b, miner_acc);
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_12b));
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(2));
+  // tx_6 returns to the pool; tx_7 came with blk_10 only and never passed the pool's checks, so it doesn't go to the pool
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
   check_gw_native_balances(gw_native_balance_b, 0);
 
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  ADD_CUSTOM_EVENT(events, tx_7); // delivered inside the block again
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
   MAKE_NEXT_BLOCK_TX_LIST(events, blk_13b, blk_12b, miner_acc, std::list<transaction>({ tx_6, tx_7 }));
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_13b));
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
@@ -3189,7 +3190,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
   // G3   | the declared fee is 1 less than native inputs minus outs  | reject           | accept, chain switch fails
   // G4   | balanced, but carries a zc_balance_proof                  | reject           | accept, chain switch fails
   // G5   | balanced, but carries a zc_gw_balance_proof               | reject           | accept, chain switch fails
-  // G6   | HF8+ only: the HF8 witness signed with another key        | reject           | accept, chain switch fails
+  // G6   | HF8+ only: the HF8 witness signed with another key        | reject           | reject
   // then two balanced transfers with no proofs at all (controls): asset A with a native fee, and native coins only
 
   bool r = false;
@@ -3334,9 +3335,9 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
   };
 
   // a bad tx is tried in the pool, in a main chain block on top of blk_5 and in an alt block on top of blk_4b;
-  // the alt block is accepted, two more empty alt blocks trigger a chain switch, which must fail and leave the main chain
-  // and gw balances intact, and the tx is left in the pool
-  auto play_bad_tx = [&](const transaction& tx) {
+  // if the alt block is accepted, two more empty alt blocks trigger a chain switch, which must fail and leave the main chain and gw balances intact;
+  // the tx never gets into the pool, as it comes with blocks only
+  auto play_bad_tx = [&](const transaction& tx, bool alt_accepts) {
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
     events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
@@ -3344,13 +3345,20 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
     DO_CALLBACK(events, "mark_invalid_block");
     MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_main, blk_5, miner_acc, std::list<transaction>({ tx }));
     ADD_CUSTOM_EVENT(events, tx);
-    MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4b, miner_acc, std::list<transaction>({ tx }));
-    MAKE_NEXT_BLOCK(events, blk_bad_alt_2, blk_bad_alt, miner_acc);
-    DO_CALLBACK(events, "mark_invalid_block");
-    MAKE_NEXT_BLOCK(events, blk_bad_alt_3, blk_bad_alt_2, miner_acc);
+    if (alt_accepts)
+    {
+      MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4b, miner_acc, std::list<transaction>({ tx }));
+      MAKE_NEXT_BLOCK(events, blk_bad_alt_2, blk_bad_alt, miner_acc);
+      DO_CALLBACK(events, "mark_invalid_block");
+      MAKE_NEXT_BLOCK(events, blk_bad_alt_3, blk_bad_alt_2, miner_acc);
+    }
+    else
+    {
+      DO_CALLBACK(events, "mark_invalid_block");
+      MAKE_NEXT_BLOCK_TX_LIST(events, blk_bad_alt, blk_4b, miner_acc, std::list<transaction>({ tx }));
+    }
     events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-    DO_CALLBACK(events, "clear_tx_pool");
+    DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
     DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_5));
     check_gw_balances(gw_1_native_balance, gw_1_asset_balance, 0);
   };
@@ -3361,23 +3369,23 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
   CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([&](transaction& tx) {
     boost::get<tx_out_gateway>(tx.vout.front()).asset_id = (crypto::c_scalar_1div8 * crypto::point_t(asset_b_id)).to_public_key();
   }, tx));
-  play_bad_tx(tx);
+  play_bad_tx(tx, true);
 
   // G2
   CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([&](transaction& tx) { set_declared_fee(tx, gw_tx_fee + 1); }, tx));
-  play_bad_tx(tx);
+  play_bad_tx(tx, true);
 
   // G3
   CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([&](transaction& tx) { set_declared_fee(tx, gw_tx_fee - 1); }, tx));
-  play_bad_tx(tx);
+  play_bad_tx(tx, true);
 
   // G4
   CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([](transaction& tx) { tx.proofs.push_back(zc_balance_proof{}); }, tx));
-  play_bad_tx(tx);
+  play_bad_tx(tx, true);
 
   // G5
   CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx([](transaction& tx) { tx.proofs.push_back(zc_gw_balance_proof{}); }, tx));
-  play_bad_tx(tx);
+  play_bad_tx(tx, true);
 
   if (hf8_active)
   {
@@ -3385,7 +3393,7 @@ bool hard_fork_6_gw_to_gw_transfer::generate(std::vector<test_event_entry>& even
     CHECK_AND_ASSERT_TRUE(construct_gw_to_gw_tx(nullptr, tx));
     tx.proofs_witness.assign(1, crypto::generic_schnorr_sig_s{});
     CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(crypto::hash_helper_t::h(std::string("not a witness")), keypair::generate().sec, tx.proofs_witness[0]));
-    play_bad_tx(tx);
+    play_bad_tx(tx, false);
   }
 
   // control: asset A

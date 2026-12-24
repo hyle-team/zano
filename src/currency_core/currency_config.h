@@ -169,6 +169,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define P2P_DEFAULT_WHITELIST_CONNECTIONS_PERCENT       70
 #define P2P_FAILED_ADDR_FORGET_SECONDS                  (60*5)     //5 minutes
 #define P2P_FAILED_ADDR_CACHE_MAX_SIZE                  1000      //hard cap for m_conn_fails_cache size
+#define P2P_MAX_PENDING_BACK_PINGS                      64
 #define P2P_DEFAULT_MAX_INCOMING_CONNECTIONS_COUNT      200
 #define P2P_DEFAULT_MAX_CONNECTIONS_PER_IP              3          //allowed count of connections from single IP, including white list
 
@@ -226,7 +227,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 
 #ifndef TESTNET
   #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist.json"
-  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "" // TODO: SET THIS
+  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "fcca69bf467b915607a6cd57dc8669ab61e242203c08d92207443d0c0b8ae207"
 #else
   #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist_testnet.json"
   #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "a00368850f5d0e1ec84f54120eca1fc63e2b2fb9c7bd89e242e499c6fbdd6fb1"
@@ -268,7 +269,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 
 #define ALIAS_NAME_MAX_LEN                              255
 #define ALIAS_VALID_CHARS                               "0123456789abcdefghijklmnopqrstuvwxyz-."
-#define ALIAS_COMMENT_MAX_SIZE_BYTES                    400
+#define ALIAS_COMMENT_MAX_SIZE_BYTES                    512
 
 #define CURRENCY_CORE_INSTANCE_LOCK_FILE                "lock.lck"
 

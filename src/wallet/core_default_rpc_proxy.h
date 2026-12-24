@@ -62,7 +62,9 @@ namespace tools
 ///    bool get_transfer_address(const std::string& adr_str, address_v& addr, std::string& payment_id) override;
 
     uint64_t get_download_speed() override;
-    void set_plast_daemon_is_disconnected(std::atomic<bool> *plast_daemon_is_disconnected);   
+    // Replaces the HTTP(S) client that carries the requests to the daemon, e.g. with an in-process one (see http_universal_client::set_custom_client)
+    void set_http_transport(std::shared_ptr<epee::net_utils::http::i_http_client> ptransport);
+    void set_plast_daemon_is_disconnected(std::atomic<bool> *plast_daemon_is_disconnected);
     default_http_core_proxy();
   private:
     static constexpr epee::serialization::portable_storage_limits gwallet_rpc_proxy_limits{ 100000, 100000, 100000 };

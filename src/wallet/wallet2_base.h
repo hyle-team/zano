@@ -223,6 +223,8 @@ namespace tools
 
     //ado
     bool ado_sign_thirdparty = false;
+
+    std::vector<uint64_t> out_ids_to_spend; // empty means unrestricted input selection
   };
 
   struct mode_separate_context

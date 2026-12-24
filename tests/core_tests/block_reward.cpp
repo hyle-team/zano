@@ -380,8 +380,9 @@ bool block_size_penalty_zone::c1(currency::core& c, size_t ev_index, const std::
   // S4   | 2 * M - 1   | the real one            | the real size               | accepted, the smallest reward
   // S5   | 2 * M       | the real one            | a block of 2 * M - 1        | rejected: the block is too big
   // S6   | 2 * M + 1   | the real one            | a block of 2 * M - 1        | rejected: the block is too big
-  // S7   | a block is mined using the block template, the txs of S5 and S6 are in the pool   | one tx is taken, the full reward
-  // S8   | the same, the only tx in the pool is the biggest one the pool accepts             | the tx is taken
+  // S7   | the txs of S5 and S6 are sent to the pool, a block is mined using the block template | one tx is taken, the full reward
+  // S8   | the same, the only tx in the pool is the biggest one the pool accepts                | the tx is taken
+  // The txs of a rejected block (S3a .. S3c, S5, S6) never go to the pool: they came with the block only.
 
   const size_t M = CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE;
   const uint64_t full_reward = CURRENCY_BLOCK_REWARD;
@@ -457,9 +458,10 @@ bool block_size_penalty_zone::c1(currency::core& c, size_t ev_index, const std::
     CHECK_AND_ASSERT_TRUE(push_block(c, txs, S, 0,     false, "S3a"));
     CHECK_AND_ASSERT_TRUE(push_block(c, txs, M, S,     false, "S3b"));
     CHECK_AND_ASSERT_TRUE(push_block(c, txs, S, S + 1, false, "S3c"));
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0); // the txs of a rejected block don't go to the pool: they came with the block only and never passed the pool's checks
     CHECK_AND_ASSERT_TRUE(push_block(c, txs, S, S,     true,  "S3d"));
     CHECK_AND_ASSERT_TRUE(check_top_block(c, *miner_wlt, txs, reward, "S3d"));
-    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0); // the txs came to the pool from the rejected blocks, and S3d has taken them back
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
   }
 
   // S4: the biggest valid block
@@ -487,16 +489,24 @@ bool block_size_penalty_zone::c1(currency::core& c, size_t ev_index, const std::
     CHECK_AND_ASSERT_TRUE(push_block(c, txs_6, 2 * M + 1, 2 * M - 1, false, "S6"));
   }
 
-  // S7: the txs of the rejected blocks are in the pool, each of them fits into the full reward zone, any two of them don't
+  // S7: the txs of the rejected blocks are valid, so the pool accepts them; each of them fits into the full reward zone, any two of them don't
   {
-    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), txs_5.size() + 1);
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0); // the txs of the rejected blocks S5 and S6 didn't go to the pool
+
+    std::vector<transaction> candidates = txs_5, txs;
+    candidates.push_back(txs_6.back());
+    for (const transaction& tx : candidates)
+    {
+      tx_verification_context tvc{};
+      c.handle_incoming_tx(t_serializable_object_to_blob(tx), tvc, false);
+      CHECK_AND_ASSERT_MES(tvc.m_added_to_pool && !tvc.m_verification_failed, false, "S7: tx " << get_transaction_hash(tx) << " is not accepted by the pool");
+    }
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), candidates.size());
 
     block b{};
     CHECK_AND_ASSERT_TRUE(mine_next_pow_block_in_playtime(miner_addr, c, &b));
     CHECK_AND_ASSERT_EQ(b.tx_hashes.size(), 1);
 
-    std::vector<transaction> candidates = txs_5, txs;
-    candidates.push_back(txs_6.back());
     for (const transaction& tx : candidates)
     {
       if (get_transaction_hash(tx) == b.tx_hashes.front())

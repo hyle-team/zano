@@ -207,6 +207,33 @@ TEST(wallet, decrypt_buffer_legacy_round_trip_and_isolation_from_new_path)
   ASSERT_FALSE(wallet.decrypt_buffer(legacy_ct, pt_new)) << "legacy ciphertext unexpectedly accepted by new decrypt_buffer";
 }
 
+TEST(wallet, rpc_rejects_oversized_alias_comment_before_daemon_lookup)
+{
+  account_base acc;
+  acc.generate();
+  auto wallet = std::make_shared<tools::wallet2>();
+  wallet->assign_account(acc);
+  wallet->set_core_proxy(std::make_shared<tools::i_core_proxy>()); // all daemon lookups fail
+  tools::wallet_rpc_server rpc(wallet);
+  tools::wallet_rpc_server::connection_context ctx{};
+
+  tools::wallet_public::COMMAND_RPC_REGISTER_ALIAS::request register_req{};
+  register_req.al.alias = "alicealice";
+  register_req.al.details.address = acc.get_public_address_str();
+  register_req.al.details.comment = std::string(ALIAS_COMMENT_MAX_SIZE_BYTES - 1, 'a') + "\xC3\xA9"; // U+00E9 takes two bytes
+  tools::wallet_public::COMMAND_RPC_REGISTER_ALIAS::response register_res{};
+  epee::json_rpc::error register_error{};
+  ASSERT_FALSE(rpc.on_register_alias(register_req, register_res, register_error, ctx));
+  EXPECT_EQ(WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT, register_error.code);
+
+  tools::wallet_public::COMMAND_RPC_UPDATE_ALIAS::request update_req{};
+  update_req.al = register_req.al;
+  tools::wallet_public::COMMAND_RPC_UPDATE_ALIAS::response update_res{};
+  epee::json_rpc::error update_error{};
+  ASSERT_FALSE(rpc.on_update_alias(update_req, update_res, update_error, ctx));
+  EXPECT_EQ(WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT, update_error.code);
+}
+
 TEST(wallet, rpc_sign_message)
 {
   // setup wallet

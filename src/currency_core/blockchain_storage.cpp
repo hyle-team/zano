@@ -1602,7 +1602,7 @@ void blockchain_storage::do_erase_altblock(alt_chain_container::iterator it)
 {
   crypto::hash id = get_block_hash(it->second.bl);
   LOG_PRINT_L1("erasing alt block " << print16(id) << " @ " << get_block_height(it->second.bl));
-  purge_altblock_keyimages_from_big_heap(it->second.bl, id);
+  purge_altblock_keyimages_from_big_heap(it->second, id);
   purge_alt_block_txs_hashs(it->second.bl);
   m_alternative_chains.erase(it);
 }
@@ -1665,7 +1665,7 @@ bool blockchain_storage::switch_to_alternative_blockchain(alt_chain_type& alt_ch
 
       for(; alt_ch_iter != alt_chain.end(); ++alt_ch_iter)
       {
-        add_block_as_invalid((*alt_ch_iter)->second, (*alt_ch_iter)->first);
+        //add_block_as_invalid((*alt_ch_iter)->second, (*alt_ch_iter)->first); - not marked invalid: the failure may come from a changed copy of a tx, which the block id does not cover
         do_erase_altblock(*alt_ch_iter);
       }
       CHECK_AND_ASSERT_MES(validate_blockchain_prev_links(), false, "EPIC FAIL!");
@@ -1677,7 +1677,7 @@ bool blockchain_storage::switch_to_alternative_blockchain(alt_chain_type& alt_ch
   for(auto& old_ch_ent : disconnected_chain)
   {
     block_verification_context bvc = boost::value_initialized<block_verification_context>();
-    bvc.m_onboard_transactions.swap(old_ch_ent.onboard_transactions);
+    bvc.m_onboard_transactions = old_ch_ent.onboard_transactions;
     bool r = handle_alternative_block(old_ch_ent.b, get_block_hash(old_ch_ent.b), bvc);
     if(!r)
     {
@@ -2304,27 +2304,40 @@ bool blockchain_storage::purge_keyimage_from_big_heap(const crypto::key_image& k
   return true;
 }
 //------------------------------------------------------------------
-bool blockchain_storage::purge_altblock_keyimages_from_big_heap(const block& b, const crypto::hash& block_id)
+bool blockchain_storage::purge_altblock_keyimages_from_big_heap(const alt_block_extended_info& abei, const crypto::hash& block_id)
 {
-  if (is_pos_block(b))
+  const block& b = abei.bl;
+  if(is_pos_block(b))
   {
     CHECK_AND_ASSERT_MES(b.miner_tx.vin.size() == 2, false, "paranoid check failed");
-    crypto::key_image ki{};
+    crypto::key_image ki { };
     CHECK_AND_ASSERT_MES(get_key_image_from_txin_v(b.miner_tx.vin[1], ki), false, "cannot get key image from input #1");
     purge_keyimage_from_big_heap(ki, block_id);
   }
-  for (auto tx_id : b.tx_hashes)
+  for(const crypto::hash& tx_id : b.tx_hashes)
   {
+    // an alt block carries its txs with it; the pool and the main chain are only a fallback
     std::shared_ptr<transaction> tx_ptr;
-    if (!get_transaction_from_pool_or_db(tx_id, tx_ptr))
+    const transaction* p_tx = nullptr;
+    auto it = abei.onboard_transactions.find(tx_id);
+    if(it != abei.onboard_transactions.end())
     {
+      p_tx = &it->second;
+    }
+    else if(get_transaction_from_pool_or_db(tx_id, tx_ptr))
+    {
+      p_tx = tx_ptr.get();
+    }
+    else
+    {
+      LOG_ERROR("tx " << tx_id << " of alt block " << block_id << " is not found, its key images stay in m_altblocks_keyimages");
       continue;
     }
-    transaction& tx = *tx_ptr;
-    for (size_t n = 0; n < tx.vin.size(); ++n)
+
+    for(const auto& in : p_tx->vin)
     {
       crypto::key_image ki = AUTO_VAL_INIT(ki);
-      if (get_key_image_from_txin_v(tx.vin[n], ki))
+      if(get_key_image_from_txin_v(in, ki))
         purge_keyimage_from_big_heap(ki, block_id);
     }
   }
@@ -7802,6 +7815,7 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
   }
   CHECK_AND_ASSERT_MES(r, false, "Transaction validation failed for hardfork specific terms");
 
+  const bool var_is_hardfork_8_zone = m_core_runtime_config.is_hardfork_active_for_height(ZANO_HARDFORK_08, block_height);
   
   // TODO @#@# consider: 1) tx.proofs, 2) new proof data structures
 
@@ -7839,6 +7853,15 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
         count_ado++;
       else if (el.type() == typeid(etc_coinbase_block_cumulative_size))
         count_etc_coinbase_block_cumulative_size++;
+      else if (var_is_hardfork_8_zone)
+      {
+        if (const auto* alias = boost::get<extra_alias_entry>(&el))
+        {
+          CHECK_AND_ASSERT_MES(alias->m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, false, "alias comment is too long");
+          CHECK_AND_ASSERT_MES(alias->m_view_key.size() <= 1, false, "alias entry has too many view keys");
+          CHECK_AND_ASSERT_MES(alias->m_sign.size() <= 1, false, "alias entry has too many signatures");
+        }
+      }
     }
     if (count_ado > 1)
     {
@@ -7928,8 +7951,7 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
     if (get_type_in_variant_container<gateway_address_descriptor_operation>(tx.extra, gado))
       CHECK_AND_ASSERT_MES(validate_gateway_descriptor_operation(gado), false, "transaction has invalid gateway descriptor");
 
-    bool var_is_hardfork_8_zone = m_core_runtime_config.is_hardfork_active_for_height(8, block_height);
-    if(var_is_hardfork_8_zone)
+    if (var_is_hardfork_8_zone)
     {
       // forbid combining GW addresses with any other type of input, and forbid having inputs from different GW addresses in the same tx
       // (even though the current codebase supports all sorts of address combinations)
@@ -8654,7 +8676,7 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
     if (!m_is_in_checkpoint_zone)
     {
       auto cleanup = [&](){ 
-        m_tx_pool.add_tx(tx, tvc, true, true);
+        //m_tx_pool.add_tx(tx, tvc, true, true);
         m_tx_pool.add_transaction_to_black_list(tx);
         purge_block_data_from_blockchain(bl, tx_processed_count); 
         bvc.m_verification_failed = true; 
@@ -8685,12 +8707,12 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
       LOG_PRINT_L0("Block with id: " << id << " has at least one transaction (id: " << tx_id << ") with wrong inputs.");
       if (taken_from_pool)
       {
-        bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
+        //bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
         m_tx_pool.add_transaction_to_black_list(tx);
-        CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
+        //CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
       }
       purge_block_data_from_blockchain(bl, tx_processed_count);
-      add_block_as_invalid(bl, id);
+      //add_block_as_invalid(bl, id); //we don't mark block itself as invalid as block fix it's prefix, and tx might be invalid due to proofs corrupted, which doesn't affect prefix hash prefix
       LOG_PRINT_L0("Block with id " << id << " added as invalid because of wrong inputs in transactions");
       bvc.m_verification_failed = true;
       return false;
@@ -8711,9 +8733,9 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
        if (taken_from_pool)
        {
          currency::tx_verification_context tvc = AUTO_VAL_INIT(tvc);
-         bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
+         //bool add_res = m_tx_pool.add_tx(tx, tvc, true, true);
          m_tx_pool.add_transaction_to_black_list(tx);
-         CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
+         //CHECK_AND_ASSERT_MES_NO_RET(add_res, "handle_block_to_main_chain: failed to add transaction back to transaction pool");
        }
        purge_block_data_from_blockchain(bl, tx_processed_count);
        bvc.m_verification_failed = true;
@@ -8766,7 +8788,7 @@ bool blockchain_storage::handle_block_to_main_chain(const block& bl, const crypt
       if (cumulative_block_size != ecbs.v)
       {
         purge_block_data_from_blockchain(bl, tx_processed_count);
-        add_block_as_invalid(bl, id);
+        //add_block_as_invalid(bl, id); //cumulative size missmatch might be caused by altering proofs without actual tx prefix change, so still valid block could be blacklisted
         LOG_PRINT_RED_L0("Block with id " << id << " added as invalid because of missmatch of cumulative_block_size(" << cumulative_block_size << ") and etc_coinbase_block_cumulative_size(" << ecbs.v << ") in coinbase extra under ZANO_HARDFORK_06");
         bvc.m_verification_failed = true;
         return false;
@@ -10088,9 +10110,15 @@ bool blockchain_storage::validate_alt_block_ms_input(const transaction& input_tx
     for (auto& tx_id : b.tx_hashes)
     {
       std::shared_ptr<transaction> tx_ptr;
-      r = get_transaction_from_pool_or_db(tx_id, tx_ptr, split_height);
-      CHECK_AND_ASSERT_MES(r, false, "can't get transaction " << tx_id << " for alt block " << get_block_hash(b) << " height " << bei.height << ", split height is " << split_height);
-      transaction& tx = *tx_ptr;
+      // an alt block keeps its txs with it (onboard_transactions), the pool may have no copy of them
+      const transactions_map& onboard_txs = (*it)->second.onboard_transactions;
+      auto ob_it = onboard_txs.find(tx_id);
+      if (ob_it == onboard_txs.end())
+      {
+        r = get_transaction_from_pool_or_db(tx_id, tx_ptr, split_height);
+        CHECK_AND_ASSERT_MES(r, false, "can't get transaction " << tx_id << " for alt block " << get_block_hash(b) << " height " << bei.height << ", split height is " << split_height);
+      }
+      const transaction& tx = ob_it == onboard_txs.end() ? *tx_ptr : ob_it->second;
       CHECK_AND_ASSERT_MES(tx_altchain_checker(tx, tx_id), false, "tx_altchain_checker failed for tx " << tx_id);
       if (output_found)
         return true; // g3, g4, g5
@@ -10205,6 +10233,10 @@ bool blockchain_storage::validate_alt_block_txs(const block& b, const crypto::ha
   }
 
   CHECK_AND_ASSERT_MES(validate_miner_tx_semantic(b.miner_tx, get_object_blobsize(b.miner_tx)), false, "invalid alt block miner tx " << get_transaction_hash(b.miner_tx) << ": semantic validation failed");
+  if(!m_is_in_checkpoint_zone)
+  {
+    CHECK_AND_ASSERT_MES(verify_transacion_proofs_witness(b.miner_tx), false, "invalid alt block miner tx " << get_transaction_hash(b.miner_tx) << ": proofs witness check failed");
+  }
 
   if (is_pos_block(b))
   {
@@ -10251,6 +10283,13 @@ bool blockchain_storage::validate_alt_block_txs(const block& b, const crypto::ha
 
     CHECK_AND_ASSERT_MES(tx.signatures.size() == tx.vin.size(), false, "invalid alt block tx " << tx_id << ": signatures.size() == " <<  tx.signatures.size() << ", tx.vin.size() == " << tx.vin.size());
     CHECK_AND_ASSERT_MES(validate_tx_semantic(tx, get_object_blobsize(tx)), false, "invalid alt block tx " << tx_id << ": semantic validation failed");
+
+    // Nothing outside the prefix is covered by the tx id or the block id. Refuse a changed copy here,
+    // before the block is stored: otherwise it fails only on a chain switch, which marks the rest of the branch invalid.
+    if(!m_is_in_checkpoint_zone)
+    {
+      CHECK_AND_ASSERT_MES(verify_transacion_proofs_witness(tx), false, "invalid alt block tx " << tx_id << ": proofs witness check failed");
+    }
 
     fees.push_back(get_tx_fee(tx));
 

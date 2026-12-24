@@ -830,8 +830,9 @@ bool gw_nonce_block_template::c1(currency::core& c, size_t ev_index, const std::
   // T3   | A: N (fee 1), N + 1 (fee 5); B: N (fee 3); a regular tx (fee 10)  | B:N, A:N, A:N+1, the regular tx (gw txs go first, round by round)
   // T4   | A: N, replaced by a tx with a bigger fee                          | only the replacement is mined
   // T5   | A: N, N + 1; a hand-built block with N + 1 only                   | the block is rejected, the tx is not blacklisted, both are mined later
-  // T6   | A: N (blacklisted), N + 1; B: N; C: N (blacklisted); a regular tx | only B:N is selected; C:N is replaced by a tx with the same fee;
-  //      | (blacklisted)                                                     | the cleanup removes A:N only; a new A:N makes A:N+1 selectable again
+  // T6   | A: N (blacklisted), N + 1; B: N; C: N (blacklisted); a regular tx | the blacklisted txs leave the pool at once and are rejected when they come again;
+  //      | (blacklisted)                                                     | only B:N is selected; a tx with the nonce and the fee of C:N is accepted;
+  //      |                                                                   | a new A:N makes A:N+1 selectable again
   // T7   | A: N, N + 1; a hand-built block confirms another tx with A:N      | A:N is ignored by the template and removed by the cleanup; A:N+1 is mined
 
   const size_t gw_a = 0, gw_b = 1, gw_c = 2;
@@ -919,7 +920,7 @@ bool gw_nonce_block_template::c1(currency::core& c, size_t ev_index, const std::
     CHECK_AND_ASSERT_MES(!mine_blocks_with_given_txs(c, { tx_2 }, top_block_id, 1), false, "T5: a block with the nonce N + 1 only must be rejected");
     CHECK_AND_ASSERT_MES(c.get_tail_id() == top_block_id, false, "T5: the top block has changed");
     CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), na);
-    CHECK_AND_ASSERT_MES(!c.get_tx_pool().is_tx_blacklisted(get_transaction_hash(tx_2)), false, "T5: tx_2 is blacklisted because of its place in someone's block");
+    CHECK_AND_ASSERT_MES(!c.get_tx_pool().is_tx_raw_id_blacklisted(tx_2), false, "T5: tx_2 is blacklisted because of its place in someone's block");
     CHECK_AND_ASSERT_MES(is_tx_in_pool(c, tx_1) && is_tx_in_pool(c, tx_2), false, "T5: both txs must stay in the pool");
 
     CHECK_AND_ASSERT_TRUE(mine_block(c, { &tx_1, &tx_2 }, "T5"));
@@ -945,21 +946,28 @@ bool gw_nonce_block_template::c1(currency::core& c, size_t ev_index, const std::
     c.get_tx_pool().add_transaction_to_black_list(tx_a1);
     c.get_tx_pool().add_transaction_to_black_list(tx_c1);
     c.get_tx_pool().add_transaction_to_black_list(tx_regular_blacklisted);
-    // a blacklisted tx is not selected, and nothing that follows it for the same gw address is selected either
+    // a blacklisted tx leaves the pool at once, with or without gw inputs; the other txs stay
+    CHECK_AND_ASSERT_MES(!is_tx_in_pool(c, tx_a1) && !is_tx_in_pool(c, tx_c1) && !is_tx_in_pool(c, tx_regular_blacklisted), false, "T6: a blacklisted tx is still in the pool");
+    CHECK_AND_ASSERT_MES(is_tx_in_pool(c, tx_a2) && is_tx_in_pool(c, tx_b1), false, "T6: blacklisting removed a wrong tx");
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
+    // nothing that follows a missing nonce of the same gw address is selected
     CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_b1 }, "T6, blacklisted"));
 
-    // a blacklisted tx doesn't protect its nonce: a tx with the same fee replaces it
+    // a blacklisted tx is not accepted again, with or without gw inputs
+    CHECK_AND_ASSERT_TRUE(push_tx(c, tx_a1, tx_rejected, "T6, blacklisted gw tx comes again"));
+    CHECK_AND_ASSERT_TRUE(push_tx(c, tx_regular_blacklisted, tx_rejected, "T6, blacklisted regular tx comes again"));
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
+
+    // a blacklisted tx doesn't hold its nonce: a tx with the same nonce and the same fee is accepted
     transaction tx_c1_replacement{};
     CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_c, nc, 1 * f, tx_c1_replacement));
-    CHECK_AND_ASSERT_TRUE(push_tx(c, tx_c1_replacement, tx_accepted, "T6, replacement of a blacklisted tx"));
-    CHECK_AND_ASSERT_MES(!is_tx_in_pool(c, tx_c1), false, "T6: tx_c1 must be replaced");
+    CHECK_AND_ASSERT_TRUE(push_tx(c, tx_c1_replacement, tx_accepted, "T6, the nonce of a blacklisted tx is free"));
     CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_b1, &tx_c1_replacement }, "T6, replaced"));
 
-    // the cleanup removes a blacklisted tx only if it has gw inputs
+    // the cleanup has nothing to remove
     CHECK_AND_ASSERT_TRUE(c.get_tx_pool().remove_stuck_transactions());
-    CHECK_AND_ASSERT_MES(!is_tx_in_pool(c, tx_a1), false, "T6: blacklisted tx_a1 must be removed by the cleanup");
     CHECK_AND_ASSERT_MES(is_tx_in_pool(c, tx_a2) && is_tx_in_pool(c, tx_b1) && is_tx_in_pool(c, tx_c1_replacement), false, "T6: the cleanup removed a wrong tx");
-    CHECK_AND_ASSERT_MES(is_tx_in_pool(c, tx_regular_blacklisted), false, "T6: a blacklisted tx without gw inputs must stay in the pool");
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 3);
     CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_b1, &tx_c1_replacement }, "T6, after the cleanup")); // tx_a2 waits for the nonce N
 
     transaction tx_a1_new{};
@@ -973,7 +981,7 @@ bool gw_nonce_block_template::c1(currency::core& c, size_t ev_index, const std::
     CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), na);
     CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_b), nb);
     CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_c), nc);
-    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1); // tx_regular_blacklisted
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
   }
 
   // T7
@@ -997,7 +1005,7 @@ bool gw_nonce_block_template::c1(currency::core& c, size_t ev_index, const std::
     CHECK_AND_ASSERT_TRUE(mine_block(c, { &tx_2 }, "T7"));
     na += 2;
     CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), na);
-    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1); // tx_regular_blacklisted
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
   }
 
   return true;
@@ -1145,21 +1153,30 @@ bool gw_nonce_template_size_caps::c1(currency::core& c, size_t ev_index, const s
 bool gw_nonce_reorg_and_pool::c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
 {
   // Test idea: gw txs in the pool during chain switches.
+  // A tx of a popped block returns to the pool only if the pool has accepted it before (with all the pool's checks).
+  // A tx that came with a block only does not return to the pool, so it does not take its nonce back.
   //
   //  F (fork point, the expected nonce is N)
   //    |- B1 (tx_1: N) - B2 (tx_2: N + 1)                             chain B
-  //    \- C1 - C2 - C3 - E (tx_1, tx_2) - E1 - E2                     chain C
+  //    \- C1 - C2 - C3 - E (tx_1, tx_2) - E1 - E2 - H1 - H2           chain C
+  //                   |                         \- G (tx_3_other: N + 2)
   //                   \- D1 (tx_1_other: N) - D2                      chain D
   //
   // step | action                                             | main chain | expected
   // -----+----------------------------------------------------+------------+------------------------------------------------------------
-  // S1   | tx_1_other (bigger fee) and tx_2 come to the pool  |            |
+  // S1   | tx_1, then tx_1_other (bigger fee) and tx_2 come   |            | tx_1 is replaced by tx_1_other in the pool
+  //      | to the pool                                        |            |
   //      | B1 is hand-built with tx_1, B2 is mined            | B          | nonce N + 2; tx_1_other is still in the pool
   // S2   | C1 .. C3                                           | C          | nonce N; tx_1 and tx_2 are back in the pool, tx_1 takes
   //      |                                                    |            | the nonce N from tx_1_other regardless of the fee
   // S3   | E is mined                                         | C          | tx_1 and tx_2 are confirmed again, nonce N + 2
   // S4   | D1 (hand-built with tx_1_other), D2                | D          | nonce N + 1; tx_1 has a used nonce, only tx_2 is selected
-  // S5   | the pool is cleared, then E1, E2                   | C          | nonce N + 2: E is applied again from its own copies of txs
+  // S5   | tx_1 and tx_2 are removed from the pool,           | C          | nonce N + 2: E is applied again from its own copies of txs;
+  //      | then E1, E2                                        |            | tx_1_other is back in the pool
+  // S6   | tx_3 comes to the pool, G is hand-built with       | C, G       | nonce N + 3; tx_3 is still in the pool
+  //      | tx_3_other, which the pool has never seen          |            |
+  //      | H1, H2                                             | C, H1, H2  | nonce N + 2; tx_3_other is not in the pool, tx_3 keeps
+  //      |                                                    |            | the nonce N + 2 and is selected
 
   const size_t gw_a = 0;
   const uint64_t f = TESTS_DEFAULT_FEE;
@@ -1174,7 +1191,9 @@ bool gw_nonce_reorg_and_pool::c1(currency::core& c, size_t ev_index, const std::
 
   // S1
   const crypto::hash blk_f_id = c.get_tail_id();
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_1, tx_accepted, "S1")); // the pool accepts tx_1 once, so tx_1 is able to return to the pool from a popped block
   CHECK_AND_ASSERT_TRUE(push_tx(c, tx_1_other, tx_accepted, "S1"));
+  CHECK_AND_ASSERT_MES(!is_tx_in_pool(c, tx_1), false, "S1: tx_1 must be replaced by tx_1_other");
   CHECK_AND_ASSERT_TRUE(push_tx(c, tx_2, tx_accepted, "S1"));
   CHECK_AND_ASSERT_MES(mine_blocks_with_given_txs(c, { tx_1 }, blk_f_id, 1), false, "S1: block B1 was not accepted");
   CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), n + 1);
@@ -1208,10 +1227,12 @@ bool gw_nonce_reorg_and_pool::c1(currency::core& c, size_t ev_index, const std::
   CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_2 }, "S4"));
 
   // S5
-  c.get_tx_pool().purge_transactions();
+  // tx_memory_pool::purge_transactions() is not used here: it also makes the pool forget the txs it has accepted, and tx_1_other would not return
+  CHECK_AND_ASSERT_MES(c.get_tx_pool().remove_tx(tx_1_id) && c.get_tx_pool().remove_tx(tx_2_id), false, "S5: tx_1 and tx_2 were not removed from the pool");
   CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
   CHECK_AND_ASSERT_MES(mine_blocks_with_given_txs(c, { }, blk_e_id, 2), false, "S5: blocks E1, E2 were not accepted");
-  CHECK_AND_ASSERT_MES(c.get_tail_id() != blk_d2_id, false, "S5: chain C didn't become the main one again");
+  const crypto::hash blk_e2_id = c.get_tail_id();
+  CHECK_AND_ASSERT_MES(blk_e2_id != blk_d2_id, false, "S5: chain C didn't become the main one again");
   CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), n + 2);
   CHECK_AND_ASSERT_MES(c.get_blockchain_storage().have_tx(tx_1_id) && c.get_blockchain_storage().have_tx(tx_2_id), false, "S5: tx_1 and tx_2 must be confirmed again");
   CHECK_AND_ASSERT_MES(is_tx_in_pool(c, tx_1_other), false, "S5: tx_1_other must return to the pool");
@@ -1219,6 +1240,26 @@ bool gw_nonce_reorg_and_pool::c1(currency::core& c, size_t ev_index, const std::
 
   // tx_1_other has a used nonce again, this time for good
   CHECK_AND_ASSERT_TRUE(check_block_template(c, { }, "S5"));
+
+  // S6
+  transaction tx_3{}, tx_3_other{};
+  CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_a, n + 2, 1 * f, tx_3));
+  CHECK_AND_ASSERT_TRUE(make_gw_tx(c, gw_a, n + 2, 5 * f, tx_3_other));
+  CHECK_AND_ASSERT_TRUE(push_tx(c, tx_3, tx_accepted, "S6"));
+  CHECK_AND_ASSERT_MES(mine_blocks_with_given_txs(c, { tx_3_other }, blk_e2_id, 1), false, "S6: block G was not accepted");
+  CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), n + 3);
+  CHECK_AND_ASSERT_MES(is_tx_in_pool(c, tx_3), false, "S6: tx_3 must stay in the pool");
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
+
+  const crypto::hash blk_g_id = c.get_tail_id();
+  CHECK_AND_ASSERT_MES(mine_blocks_with_given_txs(c, { }, blk_e2_id, 2), false, "S6: blocks H1, H2 were not accepted");
+  CHECK_AND_ASSERT_MES(c.get_tail_id() != blk_g_id, false, "S6: blocks H1, H2 didn't replace block G");
+  CHECK_AND_ASSERT_EQ(get_next_nonce(c, gw_a), n + 2);
+  CHECK_AND_ASSERT_MES(!c.get_blockchain_storage().have_tx(get_transaction_hash(tx_3_other)), false, "S6: tx_3_other must not be confirmed");
+  CHECK_AND_ASSERT_MES(!is_tx_in_pool(c, tx_3_other), false, "S6: tx_3_other came with a block only and must not get into the pool");
+  CHECK_AND_ASSERT_MES(is_tx_in_pool(c, tx_3), false, "S6: tx_3 must keep the nonce in the pool");
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 2);
+  CHECK_AND_ASSERT_TRUE(check_block_template(c, { &tx_3 }, "S6"));
 
   return true;
 }

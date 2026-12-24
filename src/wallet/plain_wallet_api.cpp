@@ -7,6 +7,7 @@
   #include <android/log.h>
 #endif
 #include "plain_wallet_api.h"
+#include "plain_wallet_api_internal.h"
 #include "plain_wallet_api_defs.h"
 #include "currency_core/currency_config.h"
 #include "version.h"
@@ -200,6 +201,21 @@ namespace plain_wallet
     return "{}";
   }
 
+  host_options get_set_host_options(bool need_to_set = false, const host_options& val = host_options())
+  {
+    static epee::critical_section lock;
+    static host_options options;
+    CRITICAL_REGION_LOCAL(lock);
+    if (need_to_set)
+      options = val;
+    return options;
+  }
+
+  void set_host_options(const host_options& options)
+  {
+    get_set_host_options(true, options);
+  }
+
   void deinit()
   {
     auto local_ptr = std::atomic_load(&ginstance_ptr);
@@ -256,17 +272,33 @@ namespace plain_wallet
 
     set_bundle_working_dir(working_dir);
 
-    initialize_logs(log_level);
-    std::string argss_1 = std::string("--remote-node=") + ip + ":" + port;    
+    const host_options host_opt = get_set_host_options();
+    if (host_opt.init_logs)
+      initialize_logs(log_level);
+    std::string argss_1 = std::string("--remote-node=") + ip + ":" + port;
     std::string argss_2 = std::string("--disable-logs-init");
-    char * args[4];
+    std::string argss_3 = std::string("--data-dir=") + host_opt.data_dir;
+    char * args[5];
+    int args_count = 0;
     static const char* arg0_stub = "stub";
-    args[0] = const_cast<char*>(arg0_stub);
-    args[1] = const_cast<char*>(argss_1.c_str());
-    args[2] = const_cast<char*>(argss_2.c_str());
-    args[3] = nullptr;
+    args[args_count++] = const_cast<char*>(arg0_stub);
+    args[args_count++] = const_cast<char*>(argss_1.c_str());
+    args[args_count++] = const_cast<char*>(argss_2.c_str());
+    if (!host_opt.data_dir.empty())
+      args[args_count++] = const_cast<char*>(argss_3.c_str());
+    args[args_count] = nullptr;
+    if (host_opt.daemon_http_transport_factory)
+    {
+      ptr->gwm.set_daemon_http_transport_factory(host_opt.daemon_http_transport_factory);
+      ptr->m_common_daemon_proxy.set_http_transport(host_opt.daemon_http_transport_factory());
+    }
+    if (host_opt.daemon_idle_update_time_ms != 0)
+      ptr->gwm.set_daemon_idle_update_time(host_opt.daemon_idle_update_time_ms);
+    if (host_opt.wallet_worker_idle_time_ms != 0)
+      ptr->gwm.set_wallet_worker_idle_time(host_opt.wallet_worker_idle_time_ms);
+    ptr->gwm.set_assets_whitelist_download(host_opt.assets_whitelist_download);
     std::string command_line_fail_details;
-    if (!(ptr->gwm.init_command_line(3, args, command_line_fail_details) && ptr->gwm.init(nullptr)))
+    if (!(ptr->gwm.init_command_line(args_count, args, command_line_fail_details) && ptr->gwm.init(nullptr)))
     {
       LOG_ERROR("Failed to init wallets_manager");
       return GENERAL_INTERNAL_ERRROR_INIT;

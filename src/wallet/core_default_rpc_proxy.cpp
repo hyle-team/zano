@@ -238,6 +238,12 @@ namespace tools
     return m_http_client.get_download_speed();
   }
   //------------------------------------------------------------------------------------------------------------------------------
+  void default_http_core_proxy::set_http_transport(std::shared_ptr<epee::net_utils::http::i_http_client> ptransport)
+  {
+    CRITICAL_REGION_LOCAL(m_lock);
+    m_http_client.set_custom_client(ptransport);
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
   void default_http_core_proxy::set_connectivity(unsigned int connection_timeout, size_t repeats_count)
   {
     m_connection_timeout = connection_timeout;

@@ -5418,6 +5418,12 @@ namespace currency
     // we model a transaction with each input signature having 'slh_dsa_sigs_to_add' number of SLH-DSA signatures (7856 bytes) + 'small_sigs_to_add' schnorr signatures (64 bytes)
     // intended to be checked at rpc/wallet level only
 
+    for(const auto& pk : gadb.owner_keys)
+    {
+      bool r = boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, pk);
+      CHECK_AND_ASSERT_MES(r, false, "gw owner keys have an invalid public key");
+    }
+
     const size_t slh_dsa_keys_count = count_type_in_variant_container<crypto::slh_dsa_public_key>(gadb.owner_keys);
     const size_t slh_dsa_sigs_to_add = std::min(static_cast<size_t>(gadb.minimum_sigs), slh_dsa_keys_count);
     const size_t small_sigs_to_add = static_cast<size_t>(gadb.minimum_sigs) - slh_dsa_sigs_to_add;

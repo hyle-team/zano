@@ -3086,10 +3086,14 @@ void wallet2::detach_blockchain(uint64_t including_height)
         continue;
       }
 
-      if (!m_unconfirmed_txs.insert(std::make_pair(it->tx_hash, *it)).second)
+      auto insert_result = m_unconfirmed_txs.insert(std::make_pair(it->tx_hash, *it));
+      if (!insert_result.second)
       {
         WLT_LOG_L0("WARNING: can't move wti from transfer history to unconfirmed txs because such id is already here, tx hash: " << it->tx_hash);
+        continue;
       }
+      // the block of this tx is detached, so the tx is an unconfirmed one again; zero height is what tells an unconfirmed tx from a confirmed one
+      insert_result.first->second.height = 0;
     }
     m_transfer_history.erase(it_from, m_transfer_history.end());
   }
@@ -4133,7 +4137,7 @@ bool wallet2::verify_assets_whitelist_signature(const std::string& body, const s
 //----------------------------------------------------------------------------------------------------
 bool wallet2::load_whitelisted_tokens() const
 {
-  if (!m_use_assets_whitelisting)
+  if (!m_use_assets_whitelisting || !m_assets_whitelist_download)
     return true;
   if (WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY[0] == '\0')
     return false;
@@ -5016,8 +5020,8 @@ bool wallet2::proxy_to_daemon(const std::string& uri, const std::string& body, i
   return m_core_proxy->call_COMMAND_RPC_INVOKE(uri, body, response_code, response_body);
 }
 //----------------------------------------------------------------------------------------------------
-void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::vector<out_entry>& noncb_candidates,
-  size_t wanted_decoys_count, uint64_t real_gindex, decoy_selection_generator::dist_kind mode, std::vector<out_entry>& decoy_storage_out)
+void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::vector<out_entry>& noncb_candidates, size_t wanted_decoys_count,
+  uint64_t real_gindex, decoy_selection_generator::dist_kind mode, std::vector<out_entry>& decoy_storage_out)
 {
   decoy_storage_out.clear();
 
@@ -5044,15 +5048,19 @@ void pick_decoys_from_pools(std::vector<out_entry>& coinbase_candidates, std::ve
   };
 
   const bool prefer_coinbase = (mode == decoy_selection_generator::dist_kind::coinbase);
-  std::vector<out_entry>& preferred = prefer_coinbase ? coinbase_candidates : noncb_candidates;
+  std::vector<out_entry>& preferred = prefer_coinbase ? coinbase_candidates : noncb_candidates;// for coinbase - coinbase pool, for non-coinbase - non-coinbase pool preferred
   std::vector<out_entry>& opposite = prefer_coinbase ? noncb_candidates : coinbase_candidates;
-
-  bool include_one_opposite = ((crypto::rand<uint32_t>() % 100) < WALLET_NONCB_SET_PROB_PERCENT) && !opposite.empty();
 
   size_t pref_cur = 0, opp_cur = 0;
 
-  if (include_one_opposite)
-    take_next_unique(opposite, opp_cur);
+  // roll once per decoy, caller adds the real output separately
+  size_t opposite_wanted = 0;
+  for (size_t i = 0; i < wanted_decoys_count; ++i)
+    if ((crypto::rand<uint32_t>() % 100) < WALLET_NONCB_SET_PROB_PERCENT)
+      ++opposite_wanted;
+
+  while (decoy_storage_out.size() < wanted_decoys_count && opposite_wanted > 0 && take_next_unique(opposite, opp_cur))
+    --opposite_wanted;
 
   while (decoy_storage_out.size() < wanted_decoys_count)
   {
@@ -6200,6 +6208,8 @@ void wallet2::request_alias_registration(currency::extra_alias_entry& ai, curren
     throw std::runtime_error(std::string("wrong alias characters: ") + ai.m_alias);
   }
 
+  WLT_THROW_IF_FALSE_WALLET_EX_MES(ai.m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, error::wallet_error_with_rpc_code, "Alias comment exceeds " << ALIAS_COMMENT_MAX_SIZE_BYTES << " bytes", WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT);
+
   size_t tx_hardfork_id = 0;
   get_current_tx_version_and_hardfork_id(tx_hardfork_id);
 
@@ -6283,6 +6293,8 @@ void wallet2::fill_adb_version_based_onhardfork(currency::asset_descriptor_base&
 //----------------------------------------------------------------------------------------------------
 void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request& req, wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response& res, currency::finalized_tx& ft)
 {
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(crypto::is_pub_key_valid_nonzero(req.view_pub_key), "Invalid gateway view public key");
+
   gateway_address_descriptor_operation_register operation_register = {};
   gateway_address_descriptor_operation gateway_operation = {};
 
@@ -6317,10 +6329,21 @@ void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGI
   res.tx_id = ft.tx_id;
 }
 //----------------------------------------------------------------------------------------------------
+static bool is_asset_owner_valid(const currency::asset_descriptor_base& descriptor)
+{
+  if (descriptor.owner_eth_pub_key)
+    return descriptor.owner == currency::null_pkey && crypto::is_pub_key_valid_nonzero(*descriptor.owner_eth_pub_key);
+
+  return crypto::is_pub_key_valid_nonzero(descriptor.owner);
+}
+//----------------------------------------------------------------------------------------------------
 void wallet2::deploy_new_asset(const currency::asset_descriptor_base& asset_info, const std::vector<currency::tx_destination_entry>& destinations, currency::finalized_tx& ft, crypto::public_key& new_asset_id)
 {
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(asset_info.decimal_point <= 18, "too big decimal point: " << (int)asset_info.decimal_point);
   WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(validate_asset_ticker_full_name_and_meta_info(asset_info), "ticker or full_name are invalid (perhaps they contain invalid symbols)");
+
+  const bool use_wallet_owner = !asset_info.owner_eth_pub_key;
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(use_wallet_owner || is_asset_owner_valid(asset_info), "Invalid asset owner public key");
 
   asset_descriptor_operation asset_reg_info{};
   fill_ado_version_based_onhardfork(asset_reg_info);
@@ -6400,6 +6423,8 @@ void wallet2::emit_asset(const crypto::public_key& asset_id, std::vector<currenc
 //----------------------------------------------------------------------------------------------------
 void wallet2::update_asset(const crypto::public_key& asset_id, const currency::asset_descriptor_base& new_descriptor, currency::finalized_tx& ft)
 {
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(is_asset_owner_valid(new_descriptor), "Invalid asset owner public key");
+
   auto own_asset_entry_it = m_own_asset_descriptors.find(asset_id);
   CHECK_AND_ASSERT_THROW_MES(own_asset_entry_it != m_own_asset_descriptors.end(), "Failed find asset_id " << asset_id << " in own assets list");
   currency::asset_descriptor_base last_adb{};
@@ -6438,6 +6463,9 @@ void wallet2::update_asset(const crypto::public_key& asset_id, const currency::a
 //----------------------------------------------------------------------------------------------------
 void wallet2::transfer_asset_ownership(const crypto::public_key& asset_id, const currency::asset_owner_pub_key_v& new_owner_v, currency::finalized_tx& ft)
 {
+  const bool owner_key_valid = boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, new_owner_v);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(owner_key_valid, "Invalid asset owner public key");
+
   auto own_asset_entry_it = m_own_asset_descriptors.find(asset_id);
   CHECK_AND_ASSERT_THROW_MES(own_asset_entry_it != m_own_asset_descriptors.end(), "Couldn't find asset_id " << asset_id << " in own assets list");
   currency::asset_descriptor_base last_adb{};
@@ -6553,6 +6581,8 @@ bool wallet2::daemon_get_asset_info(const crypto::public_key& asset_id, currency
 //----------------------------------------------------------------------------------------------------
 void wallet2::request_alias_update(currency::extra_alias_entry& ai, currency::transaction& res_tx, uint64_t fee)
 {
+  WLT_THROW_IF_FALSE_WALLET_EX_MES(ai.m_text_comment.size() <= ALIAS_COMMENT_MAX_SIZE_BYTES, error::wallet_error_with_rpc_code, "Alias comment exceeds " << ALIAS_COMMENT_MAX_SIZE_BYTES << " bytes", WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT);
+
   COMMAND_RPC_GET_ALIAS_DETAILS::request req{};
   req.alias = ai.m_alias;
   COMMAND_RPC_GET_ALIAS_DETAILS::response rsp{};
@@ -8343,6 +8373,14 @@ void wallet2::remove_transfer_from_transfers_cache(uint64_t amount, uint64_t ind
 //----------------------------------------------------------------------------------------------------
 bool wallet2::select_transfers(assets_selection_context& needed_money_map, size_t fake_outputs_count, uint64_t /*dust_threshold*/, std::vector<uint64_t>& selected_indicies)
 {
+  const auto* ctp = m_current_context.pconstruct_tx_param;
+  if (ctp && !ctp->out_ids_to_spend.empty())
+  {
+    auto clear_cache = epee::misc_utils::create_scope_leave_handler([this]() { m_found_free_amounts.clear(); });
+    set_tids_to_be_only_used_in_the_next_transfer(ctp->out_ids_to_spend);
+    return select_indices_for_transfer(needed_money_map, fake_outputs_count, selected_indicies);
+  }
+
   prepare_free_transfers_cache(fake_outputs_count);
   return select_indices_for_transfer(needed_money_map, fake_outputs_count, selected_indicies);
 }
