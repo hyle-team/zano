@@ -32,7 +32,7 @@
 #include "boost/core/ignore_unused.hpp"
 #include "net/http_client_base.h"
 #include "zlib/zlib.h"
-
+#include <optional>
 
 namespace epee
 {
@@ -49,24 +49,15 @@ namespace net_utils
     *
     */
     inline 
-      content_encoding_gzip(i_target_handler* powner_filter, bool is_deflate_mode = false, int compression_level = Z_DEFAULT_COMPRESSION) :m_powner_filter(powner_filter),
+      content_encoding_gzip(i_target_handler* powner_filter, bool is_deflate_mode = false, std::optional<size_t> max_output_size = std::nullopt) :m_powner_filter(powner_filter),
+      m_remaining_output(max_output_size),
       m_is_stream_ended(false), 
       m_is_deflate_mode(is_deflate_mode),
       m_is_first_update_in(true)
     {
       memset(&m_zstream_in, 0, sizeof(m_zstream_in));
-      memset(&m_zstream_out, 0, sizeof(m_zstream_out));
-      int ret = 0;
-      boost::ignore_unused(ret);
-      if(is_deflate_mode)
-      {
-        ret = inflateInit(&m_zstream_in);  
-        ret = deflateInit(&m_zstream_out, compression_level);
-      }else
-      {
-        ret = inflateInit2(&m_zstream_in, 0x1F);
-        ret = deflateInit2(&m_zstream_out, compression_level, Z_DEFLATED, 0x1F, 8, Z_DEFAULT_STRATEGY);
-      }  
+      const int window_bits = is_deflate_mode ? MAX_WBITS : MAX_WBITS + 16; 
+      m_initialized = inflateInit2(&m_zstream_in, window_bits) == Z_OK;
     }
     /*! \brief
     *  Function content_encoding_gzip : Destructor
@@ -75,8 +66,12 @@ namespace net_utils
     inline 
     ~content_encoding_gzip()
     {
-      inflateEnd(& m_zstream_in );
-      deflateEnd(& m_zstream_out );
+      if (m_initialized)
+        inflateEnd(&m_zstream_in);
+    }
+    bool is_complete() const override
+    {
+      return m_is_stream_ended && m_pre_decode.empty();
     }
     /*! \brief
     *  Function update_in : Entry point for income data
@@ -85,7 +80,7 @@ namespace net_utils
     inline 
     virtual bool update_in( std::string& piece_of_transfer) override
     {  
-
+      CHECK_AND_ASSERT_MES(m_initialized, false, "content_encoding_gzip: inflate initialization failed");
       bool is_first_time_here = m_is_first_update_in;
       m_is_first_update_in = false;
 
@@ -116,11 +111,7 @@ namespace net_utils
 
         int flag = Z_NO_FLUSH;
         int ret = inflate(&m_zstream_in, flag);
-        CHECK_AND_ASSERT_MES(ret>=0 || m_zstream_in.avail_out ||m_is_deflate_mode, false, "content_encoding_gzip::update_in() Failed to inflate. ret = " << ret << ", msg: " << (m_zstream_in.msg ? m_zstream_in.msg : ""));
-
-        if(Z_STREAM_END == ret)
-          m_is_stream_ended = true;
-        else if(Z_DATA_ERROR == ret && is_first_time_here && m_is_deflate_mode&& first_step)
+        if(Z_DATA_ERROR == ret && is_first_time_here && m_is_deflate_mode&& first_step)
         {
           // some servers (notably Apache with mod_deflate) don't generate zlib headers
           // insert a dummy header and try again
@@ -129,7 +120,8 @@ namespace net_utils
             0x8 + 0x7 * 0x10,
             (((0x8 + 0x7 * 0x10) * 0x100 + 30) / 31 * 31) & 0xFF,
           };
-          inflateReset(&m_zstream_in);
+          if (inflateReset(&m_zstream_in) != Z_OK)
+            return false;
           m_zstream_in.next_in = (Bytef*) dummy_head;
           m_zstream_in.avail_in = sizeof(dummy_head);
 
@@ -144,18 +136,13 @@ namespace net_utils
           m_zstream_in.avail_in = (uInt)m_pre_decode.size();
 
           ret = inflate(&m_zstream_in, Z_NO_FLUSH);
-          if (ret != Z_OK)
-          {
-            LOCAL_ASSERT(0);
-            m_pre_decode.swap(piece_of_transfer);
-            return false;
-          }
         }
-        else
+        CHECK_AND_ASSERT_MES(ret == Z_OK || ret == Z_STREAM_END, false, "content_encoding_gzip::update_in() failed to inflate ret = " << ret);
+        if (ret == Z_STREAM_END)
         {
-          CHECK_AND_ASSERT_MES(Z_DATA_ERROR != ret, false, "content_encoding_gzip::update_in() Failed to inflate. err = Z_DATA_ERROR");
+          m_is_stream_ended = true;
+          continue_unpacking = false;
         }
-
 
         //leave only unpacked part in the output buffer to start with it the next time
         m_pre_decode.erase(0, m_pre_decode.size()-m_zstream_in.avail_in);
@@ -164,7 +151,14 @@ namespace net_utils
           break;
 
         //decode_buff currently stores data parts that were unpacked, fix this size
-        current_decode_buff.resize(ungzip_size - m_zstream_in.avail_out);
+        const size_t produced = ungzip_size - m_zstream_in.avail_out;
+        if(m_remaining_output.has_value())
+        {
+          CHECK_AND_ASSERT_MES(produced <= *m_remaining_output, false, "content_encoding_gzip: decompressed data exceeds size limit");
+          *m_remaining_output -= produced;
+        }
+        current_decode_buff.resize(produced);
+
         if(decode_summary_buff.size())
           decode_summary_buff += current_decode_buff;
         else
@@ -195,10 +189,8 @@ namespace net_utils
     *  ZLIB object for income stream
     */
     z_stream    m_zstream_in;
-    /*! \brief
-    *  ZLIB object for outcome stream
-    */
-    z_stream    m_zstream_out;
+    bool m_initialized;
+    std::optional<size_t> m_remaining_output;
     /*! \brief
     *  Data that could not be unpacked immediately, left to wait for the next packet of data
     */
@@ -251,7 +243,7 @@ namespace net_utils
       return r;
     }
   public: 
-    gzip_decoder_lambda() : content_encoding_gzip(this, true, Z_BEST_COMPRESSION)
+    gzip_decoder_lambda() : content_encoding_gzip(this, true)
     {}
     
     template<class callback_t>
@@ -274,9 +266,11 @@ namespace net_utils
     bool m_initialized;
     z_stream  m_zstream;
   public: 
-    gzip_encoder_lyambda(int compression_level = Z_DEFAULT_COMPRESSION) :m_initialized(false), m_zstream(AUTO_VAL_INIT(m_zstream))
+    gzip_encoder_lyambda(int compression_level = Z_DEFAULT_COMPRESSION, bool is_deflate_mode = true) :m_initialized(false), m_zstream(AUTO_VAL_INIT(m_zstream))
     {
-      int ret = deflateInit(&m_zstream, compression_level);
+      int ret = is_deflate_mode ? 
+        deflateInit(&m_zstream, compression_level) : 
+        deflateInit2(&m_zstream, compression_level, Z_DEFLATED, MAX_WBITS + 16, 8, Z_DEFAULT_STRATEGY);
       if (ret == Z_OK)
         m_initialized = true;
     }
@@ -285,7 +279,33 @@ namespace net_utils
     {
       deflateEnd(&m_zstream);
     }
+    bool try_compress(std::string& body, bool only_if_smaller)
+    {
+      const uInt size = static_cast<uInt>(body.size());
+      if(!m_initialized || m_zstream.total_in != 0 || body.empty() || size != body.size())
+        return false;
+      
+      const uLong capacity = only_if_smaller ? size : deflateBound(&m_zstream, size);
+      if (capacity < size || static_cast<uInt>(capacity) != capacity)
+        return false;
 
+      std::string compressed(capacity, '\0');
+      m_zstream.next_in = reinterpret_cast<Bytef*>(body.data());
+      m_zstream.avail_in = size;
+      m_zstream.next_out = reinterpret_cast<Bytef*>(compressed.data());
+      m_zstream.avail_out = static_cast<uInt>(capacity);
+      
+      const int ret = deflate(&m_zstream, Z_FINISH);
+      m_initialized = false;
+      if (ret != Z_STREAM_END || (only_if_smaller && m_zstream.total_out >= size))
+      {
+        return false;
+      }
+
+      compressed.resize(m_zstream.total_out);
+      body.swap(compressed);
+      return true;
+    }
     template<typename callback_t>
     bool update_in(const std::string& target, callback_t cb)
     {

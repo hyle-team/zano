@@ -38,9 +38,7 @@
 #include "net_helper.h"
 #include "http_client_base.h"
 
-//#ifdef HTTP_ENABLE_GZIP
 #include "gzip_encoding.h"
-//#endif 
 
 #include "string_tools.h"
 #include "reg_exp_definer.h"
@@ -257,6 +255,7 @@ namespace epee
         //std::string* m_ptarget_buffer;
         boost::shared_ptr<i_sub_handler> m_pcontent_encoding_handler;
         reciev_machine_state m_state;
+        bool m_is_head_request = false;
         chunked_state m_chunked_state;
         std::string m_chunked_cache;
         critical_section m_lock;
@@ -349,14 +348,27 @@ namespace epee
             }
           }
           m_response_info.clear();
+          m_pcontent_encoding_handler.reset();
+          m_is_head_request = method == "HEAD";
           std::string req_buff = method + " ";
           req_buff += uri + " HTTP/1.1\r\n" +
             "Host: " + m_host_buff + "\r\n" + "Content-Length: " + boost::lexical_cast<std::string>(body.size()) + "\r\n";
 
 
           //handle "additional_params"
+          bool has_accept_encoding = false;
+          bool has_range = false;
+
           for (fields_list::const_iterator it = additional_params.begin(); it != additional_params.end(); it++)
+          {
+            if(boost::iequals(it->first, "Accept-Encoding"))
+              has_accept_encoding = true;
+            else if (boost::iequals(it->first, "Range"))
+              has_range = true;
             req_buff += it->first + ": " + it->second + "\r\n";
+          }
+          if(!has_accept_encoding)
+            req_buff += has_range ? "Accept-Encoding: identity\r\n" : "Accept-Encoding: gzip, deflate\r\n";
           req_buff += "\r\n";
           //--
 
@@ -434,16 +446,21 @@ namespace epee
 
           }
           m_header_cache.clear();
-          if (m_state != reciev_machine_state_error)
+          if (m_state == reciev_machine_state_done && (!m_pcontent_encoding_handler || m_pcontent_encoding_handler->is_complete()))
           {
             if (m_response_info.m_header_info.m_connection.size() && !string_tools::compare_no_case("close", m_response_info.m_header_info.m_connection))
               disconnect();
-
             return true;
           }
           else
           {
-            LOG_PRINT_L3("Returning false because of wrong state machine. state: " << m_state);
+            LOG_PRINT_L3("HTTP response processing failed, state: " << m_state);
+
+            m_response_info.m_body.clear();
+            m_chunked_cache.clear();
+            m_pcontent_encoding_handler.reset();
+            disconnect();
+
             return false;
           }
         }
@@ -468,7 +485,11 @@ namespace epee
             recv_buff.assign(m_header_cache.begin() + pos + 4, m_header_cache.end());
             m_header_cache.erase(m_header_cache.begin() + pos + 4, m_header_cache.end());
 
-            analize_cached_header_and_invoke_state();
+            if(!analize_cached_header_and_invoke_state())
+            {
+              m_state = reciev_machine_state_error;
+              return false;
+            }
             m_header_cache.clear();
             if (!recv_buff.size() && (m_state != reciev_machine_state_error && m_state != reciev_machine_state_done))
               need_more_data = true;
@@ -497,7 +518,6 @@ namespace epee
           if (!r)
           {
             m_state = reciev_machine_state_error;
-            disconnect();
             return false;
           }
 
@@ -519,9 +539,12 @@ namespace epee
             return true;
           }
           need_more_data = true;
-          m_pcontent_encoding_handler->update_in(recv_buff);
-
-
+          
+          if(!m_pcontent_encoding_handler->update_in(recv_buff))
+          {
+            m_state = reciev_machine_state_error;
+            return false;
+          }
           return true;
         }
         //---------------------------------------------------------------------------
@@ -674,7 +697,11 @@ namespace epee
                 m_len_in_remain = 0;
               }
 
-              m_pcontent_encoding_handler->update_in(chunk_body);
+              if(!m_pcontent_encoding_handler->update_in(chunk_body))
+              {
+                m_state = reciev_machine_state_error;
+                return false;
+              }
 
               if (!m_len_in_remain)
                 m_chunked_state = http_chunked_state_chunk_head;
@@ -729,7 +756,11 @@ namespace epee
             else if (result[i++].matched)//"Transfer-Encoding"
               body_info.m_transfer_encoding = result[field_val];
             else if (result[i++].matched)//"Content-Encoding"
-              body_info.m_content_encoding = result[field_val];
+            {
+              if(!body_info.m_content_encoding.empty())
+                body_info.m_content_encoding += ", "; // process multiple headers
+              body_info.m_content_encoding += result[field_val].str();
+            }
             else if (result[i++].matched)//"Host"
             {
               body_info.m_host = result[field_val];
@@ -778,20 +809,19 @@ namespace epee
         inline
           bool set_reply_content_encoder()
         {
-          STATIC_REGEXP_EXPR_1(rexp_match_gzip, "^.*?((gzip)|(deflate))", boost::regex::icase | boost::regex::normal);
+          STATIC_REGEXP_EXPR_1(rexp_match_gzip, "^[ \\t]*((gzip)|(deflate))[ \\t]*$", boost::regex::icase | boost::regex::normal);
           boost::smatch result;						//   12      3
           if (boost::regex_search(m_response_info.m_header_info.m_content_encoding, result, rexp_match_gzip, boost::match_default) && result[0].matched)
           {
-#ifdef HTTP_ENABLE_GZIP
-            m_pcontent_encoding_handler.reset(new content_encoding_gzip(this, result[3].matched));
-#else
-            m_pcontent_encoding_handler.reset(new do_nothing_sub_handler(this));
-            LOG_ERROR("GZIP encoding not supported in this build, please add zlib to your project and define HTTP_ENABLE_GZIP");
-            return false;
-#endif
+            m_pcontent_encoding_handler.reset(new content_encoding_gzip(this, result[3].matched, max_decoded_response_body_size));
           }
           else
           {
+            auto& encoding = m_response_info.m_header_info.m_content_encoding;
+            boost::trim(encoding);
+            if(!encoding.empty() && !boost::iequals(encoding, "identity"))
+              return false;
+
             m_pcontent_encoding_handler.reset(new do_nothing_sub_handler(this));
           }
 
@@ -801,29 +831,31 @@ namespace epee
           bool analize_cached_header_and_invoke_state()
         {
           m_response_info.clear();
-          analize_first_response_line();
+          if (!analize_first_response_line())
+            return false;
           std::string fake_str; //gcc error workaround
 
           bool res = parse_header(m_response_info.m_header_info, m_header_cache);
           CHECK_AND_ASSERT_MES(res, false, "http_stream_filter::analize_cached_reply_header_and_invoke_state(): failed to anilize reply header: " << m_header_cache);
 
-          set_reply_content_encoder();
+          const int code = m_response_info.m_response_code;
+          //check if response have body
+          if(m_is_head_request || (code >=100 && code < 200) || code == 204 || code == 304)
+          {
+            m_state = reciev_machine_state_done;
+            return true;
+          }
+
+          //chose encoder only if have response with body
+          if(!set_reply_content_encoder())
+            return false;
 
           m_len_in_summary = 0;
           bool content_len_valid = false;
           if (m_response_info.m_header_info.m_content_length.size())
             content_len_valid = string_tools::get_xtype_from_string(m_len_in_summary, m_response_info.m_header_info.m_content_length);
 
-
-
-          if (!m_len_in_summary && ((m_response_info.m_response_code >= 100 && m_response_info.m_response_code<200)
-            || 204 == m_response_info.m_response_code
-            || 304 == m_response_info.m_response_code))
-          {//There will be no response body, server will display the local page with error
-            m_state = reciev_machine_state_done;
-            return true;
-          }
-          else if (m_response_info.m_header_info.m_transfer_encoding.size())
+          if (m_response_info.m_header_info.m_transfer_encoding.size())
           {
             string_tools::trim(m_response_info.m_header_info.m_transfer_encoding);
             if (string_tools::compare_no_case(m_response_info.m_header_info.m_transfer_encoding, "chunked"))
@@ -871,9 +903,8 @@ namespace epee
           {   //Apparently there are no signs of the form of transfer, will receive data until the connection is closed
             m_state = reciev_machine_state_body_connection_close;
             LOG_PRINT("Undefinded transfer type, consider http_body_transfer_connection_close method. header: " << m_header_cache, LOG_LEVEL_2);
-            return false;
           }
-          return false;
+          return true;
         }
         inline
           bool is_connection_close_field(const std::string& str)
