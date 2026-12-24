@@ -268,7 +268,7 @@ namespace currency
       CHECK_AND_ASSERT_MES(count_type_in_variant_container<ZC_sig>(tx.signatures) == 0, false, "ZC_sig is unexpected");
       CHECK_AND_ASSERT_MES(ogc.real_in_asset_id_blinding_mask_x_amount_sum.is_zero(), false, "real_in_asset_id_blinding_mask_x_amount_sum must be zero if there's no confidential inputs");
 
-      if (has_only_native_coin_bare_inputs)
+      if (has_only_native_coin_bare_inputs && confidential_outs_count > 0)
       {
         // all inputs are bare NATIVE coins;
         // can't compensate G-component using POAC => commitment_to_zero = lin(G)
@@ -296,11 +296,6 @@ namespace currency
           // but asset operations are not allowed
           CHECK_AND_ASSERT_MES(ogc.ao_amount_blinding_mask.is_zero(), false, "asset emmission is not allowed for txs no confidential inputs and outputs");
           CHECK_AND_ASSERT_MES(commitment_to_zero.is_zero(), false, "commitment_to_zero must be zero");
-
-          zc_tx_pub_key_proof pk_proof{};
-          r = crypto::generate_schnorr_sig(crypto::hash_helper_t::h(CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF, tx_id), ogc.tx_key.sec, pk_proof.ss);
-          CHECK_AND_ASSERT_MES(r, false, "generate_schnorr_sig (G) failed");
-          tx.proofs.push_back(std::move(pk_proof));
         }
         else
         {
@@ -357,9 +352,17 @@ namespace currency
     bool r = false;
     CHECK_AND_ASSERT_MES(tx.version >= TRANSACTION_VERSION_POST_HF6, false, "unexpected tx version: " << tx.version);
 
+    struct bare_amount_t
+    {
+      uint64_t inputs_sum = 0;
+      uint64_t outputs_sum = 0;
+    };
+
+    std::map<crypto::public_key, bare_amount_t> bare_amounts_sum; // asset_id *1/8 -> amounts
     size_t zc_inputs_count = 0;
     size_t confidential_inputs_count = 0;
-    uint64_t bare_inputs_native_amounts_sum = additional_inputs_amount_and_fees_for_mining_tx;
+    bare_amounts_sum[native_coin_asset_id_1div8].inputs_sum = additional_inputs_amount_and_fees_for_mining_tx;
+    uint64_t& bare_inputs_native_amounts_sum = bare_amounts_sum[native_coin_asset_id_1div8].inputs_sum;
     crypto::point_t inputs_commitments_sum = crypto::c_point_0;
     bool has_only_native_coin_bare_inputs = true; // txin_to_key, bgw native
     for(const auto& in_v : tx.vin)
@@ -373,15 +376,12 @@ namespace currency
           ++zc_inputs_count;
           ++confidential_inputs_count;
         VARIANT_CASE_CONST(txin_gateway, in_gw)
-          if (in_gw.asset_id == native_coin_asset_id_1div8)
-          {
-            CHECK_AND_ASSERT_MES(assign_add_with_overflow_check(in_gw.amount, bare_inputs_native_amounts_sum), false, "txin_gateway amount overflow");
-          }
-          else
+          if (in_gw.asset_id != native_coin_asset_id_1div8)
           {
             has_only_native_coin_bare_inputs = false;
             inputs_commitments_sum += in_gw.amount * crypto::point_t(in_gw.asset_id); // *1/8
           }
+          CHECK_AND_ASSERT_MES(assign_add_with_overflow_check(in_gw.amount, bare_amounts_sum[in_gw.asset_id].inputs_sum), false, "txin_gateway amount overflow (asset)");
     //  VARIANT_CASE_CONST(txin_confidential_gateway, in_cgw)
     //    has_only_native_coin_bare_inputs = false;
     //    ++confidential_inputs_count;
@@ -391,7 +391,7 @@ namespace currency
       VARIANT_SWITCH_END()
     }
 
-    uint64_t bare_outs_native_amounts_sum = 0;
+    uint64_t& bare_outs_native_amounts_sum_plus_fee = bare_amounts_sum[native_coin_asset_id_1div8].outputs_sum;
     crypto::point_t outs_commitments_sum = crypto::c_point_0; // *1/8
     size_t confidential_outs_count = 0;
     for(size_t j = 0; j < tx.vout.size(); ++j)
@@ -402,10 +402,9 @@ namespace currency
           ++confidential_outs_count;
           outs_commitments_sum += crypto::point_t(out_zc.amount_commitment); // amount_commitment premultiplied by 1/8
         VARIANT_CASE_CONST(tx_out_gateway, out_gw)
-          if (out_gw.asset_id == native_coin_asset_id_1div8)
-            CHECK_AND_ASSERT_MES(assign_add_with_overflow_check(out_gw.amount, bare_outs_native_amounts_sum), false, "tx_out_gateway amount overflow");
-          else
+          if (out_gw.asset_id != native_coin_asset_id_1div8)
             outs_commitments_sum += out_gw.amount * crypto::point_t(out_gw.asset_id); // *1/8
+          CHECK_AND_ASSERT_MES(assign_add_with_overflow_check(out_gw.amount, bare_amounts_sum[out_gw.asset_id].outputs_sum), false, "tx_out_gateway amount overflow");
     //  VARIANT_CASE_CONST(tx_out_confidential_gateway, out_cgw)
     //    ++confidential_outs_count;
     //    outs_commitments_sum += crypto::point_t(out_cgw.amount_commitment);
@@ -419,6 +418,8 @@ namespace currency
 
     CHECK_AND_ASSERT_MES(additional_inputs_amount_and_fees_for_mining_tx == 0 || fee == 0, false, "invalid tx: fee = " << print_money_brief(fee) <<
       ", additional inputs + fees = " << print_money_brief(additional_inputs_amount_and_fees_for_mining_tx));
+
+    CHECK_AND_ASSERT_MES(assign_add_with_overflow_check(fee, bare_outs_native_amounts_sum_plus_fee), false, "bare_outs_native_amounts_sum_plus_fee overflow");
 
     // take into account generated/burnt assets
     bool has_asset_operation = false;
@@ -453,11 +454,24 @@ namespace currency
     }
     CHECK_AND_ASSERT_MES(zc_inputs_count == zc_sigs_count, false, "zc inputs count (" << zc_inputs_count << ") and zc sigs count (" << zc_sigs_count << ") missmatch");
 
+    if (confidential_inputs_count == 0 && confidential_outs_count == 0)
+    {
+      // handle non-ECC case of bare-amounts-only-tx, we don't need a balance proof in such a case
+      CHECK_AND_ASSERT_MES(!has_asset_operation, false, "asset operation is not allowed (no confidential inputs and outputs)");
+      for(auto& [asset_id, amounts] : bare_amounts_sum)
+      {
+        CHECK_AND_ASSERT_EQ(amounts.inputs_sum, amounts.outputs_sum);
+      }
+      CHECK_AND_ASSERT_MES(count_type_in_variant_container<zc_balance_proof>(tx.proofs) == 0, false, "zc_balance_proof is present while not expected");
+      CHECK_AND_ASSERT_MES(count_type_in_variant_container<zc_gw_balance_proof>(tx.proofs) == 0, false, "zc_gw_balance_proof is present while not expected");
+      return true;
+    }
+
     outs_commitments_sum.modify_mul8();
     inputs_commitments_sum.modify_mul8();
 
     // (sum(bare inputs' amounts) - fee - sum(bare outs' amounts)) * H + sum(pseudo outs commitments for ZC inputs) - sum(outputs' commitments) = lin(X)  OR  = lin(G)
-    crypto::point_t commitment_to_zero = (crypto::scalar_t(bare_inputs_native_amounts_sum) - crypto::scalar_t(fee) - crypto::scalar_t(bare_outs_native_amounts_sum)) * currency::native_coin_asset_id_pt
+    crypto::point_t commitment_to_zero = (crypto::scalar_t(bare_inputs_native_amounts_sum) - crypto::scalar_t(bare_outs_native_amounts_sum_plus_fee)) * currency::native_coin_asset_id_pt
       + inputs_commitments_sum - outs_commitments_sum;
 
     crypto::public_key tx_pub_key = get_tx_pub_key_from_extra(tx);
@@ -466,7 +480,7 @@ namespace currency
     DBG_VAL_PRINT(tx_pub_key);
     DBG_VAL_PRINT(bare_inputs_native_amounts_sum);
     DBG_VAL_PRINT(fee);
-    DBG_VAL_PRINT(bare_outs_native_amounts_sum);
+    DBG_VAL_PRINT(bare_outs_native_amounts_sum_plus_fee);
     DBG_VAL_PRINT(inputs_commitments_sum);
     DBG_VAL_PRINT(outs_commitments_sum);
     DBG_VAL_PRINT(commitment_to_zero);
@@ -485,21 +499,8 @@ namespace currency
       {
         if (confidential_outs_count == 0)
         {
-          // we don't need a balance proof in such a case
-          // but asset operations are not allowed
-          CHECK_AND_ASSERT_MES(commitment_to_zero.is_zero(), false, "commitment_to_zero is nonzero (no confidential inputs and outputs)");
-          CHECK_AND_ASSERT_MES(!has_asset_operation, false, "asset operation is not allowed (no confidential inputs and outputs)");
-
-#if defined(TESTNET) && (CURRENCY_FORMATION_VERSION != 103)
-#  error remove "if (tx.hardfork_id >= ZANO_HARDFORK_08)" below
-#endif
-          if (tx.hardfork_id >= ZANO_HARDFORK_08) // TODO: remove this condition once testnet is relaunched to make things clear, keeping the verification as is -- sowle
-          {
-            const zc_tx_pub_key_proof* p_pk_proof = get_type_in_variant_container<const zc_tx_pub_key_proof>(tx.proofs);
-            CHECK_AND_ASSERT_MES(p_pk_proof, false, "zc_tx_pub_key_proof is missing in tx proofs");
-            r = crypto::verify_schnorr_sig(crypto::hash_helper_t::h(CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF, tx_id), tx_pub_key, p_pk_proof->ss);
-            CHECK_AND_ASSERT_MES(r, false, "verify_schnorr_sig (G) failed");
-          }
+          // already handled above, just safecheck
+          CHECK_AND_ASSERT_MES(false, false, "non-confidential ins and outs balance check: internal error");
         }
         else
         {
@@ -523,15 +524,65 @@ namespace currency
     return true;
     CATCH_ENTRY_L0_RED(LOCATION_SS, false);
   }
+  //---------------------------------------------------------------
+  bool verify_gateway_multisig(const crypto::hash& m, const gateway_address_descriptor_base& gadb, const std::vector<gateway_owner_multisig_item>& multisig) noexcept
+  {
+    TRY_ENTRY()
+    bool r = false;
 
+    const size_t n = gadb.owner_keys.size();
+    const size_t k = multisig.size();
 
+    if (k == 0)
+      return false;
 
+    CHECK_AND_ASSERT_MES(k >= gadb.minimum_sigs, false, "gw multisig: k = " << k << "  <  min_sigs = " << (int)gadb.minimum_sigs);
 
+    uint8_t pk_index_prev = UINT8_MAX;
+    for(size_t i = 0; i < k; ++i)
+    {
+      const gateway_owner_multisig_item& msi = multisig[i];
+      CHECK_AND_ASSERT_MES(msi.pk_index < n, false, "gw multisig [" << i << "] OOB: msi.pk_index = " << (int)msi.pk_index << ", n = " << n);
+      // msi.pk_index should be monotonically increasing sequence
+      CHECK_AND_ASSERT_MES(i == 0 || msi.pk_index > pk_index_prev, false, "gw multisig [" << i << "]: msi.pk_index = " << (int)msi.pk_index << ", pk_index_prev = " << (int)pk_index_prev);
+      pk_index_prev = msi.pk_index;
 
-
-
-
-
+      const gateway_owner_key_v& gw_owner_pk = gadb.owner_keys[msi.pk_index];
+      VARIANT_SWITCH_BEGIN(gw_owner_pk);
+      VARIANT_CASE_CONST(crypto::public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::generic_schnorr_sig_s), false, "gw multisig [" << i << "]: unexpected signature type: " << msi.sig.type().name() << ", expected: generic_schnorr_sig_s");
+        const crypto::generic_schnorr_sig_s& signature = boost::get<crypto::generic_schnorr_sig_s>(msi.sig);
+        r = crypto::verify_schnorr_sig(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_schnorr_sig failed");
+      }
+      VARIANT_CASE_CONST(crypto::eth_public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::eth_signature), false, "gw multisig [" << i << "]: unexpected signature type: " << msi.sig.type().name() << ", expected: eth_signature");
+        const crypto::eth_signature& signature = boost::get<crypto::eth_signature>(msi.sig);
+        r = crypto::verify_eth_signature(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_eth_signature failed");
+      }
+      VARIANT_CASE_CONST(crypto::eddsa_public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::eddsa_signature), false, "gw multisig [" << i << "]: unexpected signature type (" << msi.sig.type().name() << ", expected: eddsa_signature");
+        const crypto::eddsa_signature& signature = boost::get<crypto::eddsa_signature>(msi.sig);
+        r = crypto::verify_eddsa_signature(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_eddsa_signature failed");
+      }
+      VARIANT_CASE_CONST(crypto::slh_dsa_public_key, pkey)
+      {
+        CHECK_AND_ASSERT_MES(msi.sig.type() == typeid(crypto::slh_dsa_signature), false, "gw multisig [" << i << "]: unexpected signature type (" << msi.sig.type().name() << ", expected: slh_dsa_signature");
+        const crypto::slh_dsa_signature& signature = boost::get<crypto::slh_dsa_signature>(msi.sig);
+        r = crypto::verify_slh_dsa_signature(m, pkey, signature);
+        CHECK_AND_ASSERT_MES(r, false, "gw multisig [" << i << "]: verify_slh_dsa_signature failed");
+      }
+      VARIANT_CASE_THROW_ON_OTHER();
+      VARIANT_SWITCH_END();
+    }
+    return true;
+    CATCH_ENTRY_L0_RED(LOCATION_SS, false);
+  }
   //---------------------------------------------------------------
   account_public_address get_crypt_address_from_destinations(const account_keys& sender_account_keys, const std::vector<tx_destination_entry>& destinations)
   {

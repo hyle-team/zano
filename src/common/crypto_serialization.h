@@ -23,6 +23,7 @@
 #include "crypto/one_out_of_many_proofs.h"
 #include "crypto/eth_signature.h"
 #include "crypto/eddsa_signature.h"
+#include "crypto/pq.h"
 #include "boost_serialization_maps.h"
 #include "serialization/keyvalue_enable_POD_serialize_as_string.h"
 //
@@ -275,6 +276,10 @@ BLOB_SERIALIZER(crypto::eth_public_key);
 BLOB_SERIALIZER(crypto::eth_signature);
 BLOB_SERIALIZER(crypto::eddsa_public_key);
 BLOB_SERIALIZER(crypto::eddsa_signature);
+BLOB_SERIALIZER(crypto::slh_dsa_seed);
+BLOB_SERIALIZER(crypto::slh_dsa_secret_key);
+BLOB_SERIALIZER(crypto::slh_dsa_public_key);
+BLOB_SERIALIZER(crypto::slh_dsa_signature);
 
 VARIANT_TAG(debug_archive, crypto::hash, "hash");
 VARIANT_TAG(debug_archive, crypto::public_key, "public_key");
@@ -284,6 +289,8 @@ VARIANT_TAG(debug_archive, crypto::key_image, "key_image");
 VARIANT_TAG(debug_archive, crypto::signature, "signature");
 VARIANT_TAG(debug_archive, crypto::eth_public_key, "eth_public_key");
 VARIANT_TAG(debug_archive, crypto::eth_signature, "eth_signature");
+VARIANT_TAG(debug_archive, crypto::slh_dsa_public_key, "slh_dsa_public_key");
+VARIANT_TAG(debug_archive, crypto::slh_dsa_signature, "slh_dsa_signature");
 
 
 //
@@ -294,6 +301,8 @@ KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::scalar_t);
 KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::hash);
 KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::eth_public_key);
 KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::eth_signature);
+KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::slh_dsa_public_key);
+KV_ENABLE_POD_SERIALIZATION_AS_HEX(crypto::slh_dsa_signature);
 
 //
 // Boost serialization
@@ -354,6 +363,16 @@ namespace boost
     inline void serialize(Archive &a, crypto::eth_signature &x, const boost::serialization::version_type ver)
     {
       a & reinterpret_cast<char (&)[sizeof(crypto::eth_signature)]>(x);
+    }    
+    template <class Archive>
+    inline void serialize(Archive &a, crypto::slh_dsa_public_key &x, const boost::serialization::version_type ver)
+    {
+      a & reinterpret_cast<char (&)[sizeof(crypto::slh_dsa_public_key)]>(x);
+    }    
+    template <class Archive>
+    inline void serialize(Archive &a, crypto::slh_dsa_signature &x, const boost::serialization::version_type ver)
+    {
+      a & reinterpret_cast<char (&)[sizeof(crypto::slh_dsa_signature)]>(x);
     }    
     template <class Archive>
     inline void serialize(Archive& a, crypto::scalar_vec_t& x, const boost::serialization::version_type ver)

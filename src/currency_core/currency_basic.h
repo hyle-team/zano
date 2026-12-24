@@ -43,6 +43,7 @@
 #include "crypto/zarcanum.h"
 #include "crypto/eth_signature.h"
 #include "crypto/eddsa_signature.h"
+#include "crypto/pq.h"
 #include "misc_language.h"
 #include "block_flags.h"
 #include "etc_custom_serialization.h"
@@ -157,10 +158,10 @@ namespace currency
   /************************************************************************/
   /* gateway address                                                      */
   /************************************************************************/
-  
+
   typedef crypto::public_key gateway_address_id_type;
-  typedef boost::variant<crypto::public_key, crypto::eth_public_key, crypto::eddsa_public_key> gateway_owner_key_v;
-  typedef boost::variant<crypto::generic_schnorr_sig_s, crypto::eth_signature, crypto::eddsa_signature> gateway_owner_signature_v;
+  typedef boost::variant<crypto::public_key,            crypto::eth_public_key, crypto::eddsa_public_key, crypto::slh_dsa_public_key> gateway_owner_key_v;
+  typedef boost::variant<crypto::generic_schnorr_sig_s, crypto::eth_signature,  crypto::eddsa_signature,  crypto::slh_dsa_signature>  gateway_owner_signature_v;
   typedef boost::variant<account_public_address, gateway_address_id_type> address_v;
   const static account_public_address null_pub_addr = {};
 
@@ -176,18 +177,18 @@ namespace currency
     END_SERIALIZE()
   };
 
-
-
-  struct gateway_address_ownership_proof
+  struct gateway_owner_multisig_item
   {
     uint8_t version = 0;
-    gateway_owner_signature_v sign;
+    uint8_t pk_index = 0;
+    gateway_owner_signature_v sig;
 
     BEGIN_VERSIONED_SERIALIZE(0, version)
-      FIELD(sign)
+      FIELD(pk_index)
+      FIELD(sig)
     END_SERIALIZE()
   };
-  
+
   
   typedef std::vector<crypto::signature> ring_signature;
 
@@ -531,16 +532,6 @@ namespace currency
 
     BEGIN_SERIALIZE_OBJECT()
       FIELD(lcss)
-    END_SERIALIZE()
-  };
-
-  // Proof of knowing transaction secret key (DL for tx pub key with respect to G)
-  struct zc_tx_pub_key_proof
-  {
-    crypto::generic_schnorr_sig_s ss;
-
-    BEGIN_SERIALIZE_OBJECT()
-      FIELD(ss)
     END_SERIALIZE()
   };
 
@@ -1095,20 +1086,21 @@ namespace currency
 
 
   ///////////////////////////////////////////////////////////////////////////////////
-// Gateway addresses structures
+  // Gateway addresses structures
 
   typedef boost::variant<dummy> gateway_base_etc_fields;
 
   struct gateway_address_descriptor_base
   {
-    uint8_t                 version = 0;
-    gateway_owner_key_v     owner_key;
-    std::vector<gateway_base_etc_fields> etc;  //container for future use if we would be adding some optional parameters that is not known yet, but without mess related to format version
-    std::string             meta_info;  
-
+    uint8_t                               version = 0;
+    uint8_t                               minimum_sigs = 0; // k of n multisig, k = minimum_sigs, n = owner_keys.size()
+    std::vector<gateway_owner_key_v>      owner_keys;
+    std::vector<gateway_base_etc_fields>  etc;          // container for future use if we would be adding some optional parameters that is not known yet, but without mess related to format version
+    std::string                           meta_info;  
 
     BEGIN_VERSIONED_SERIALIZE(0, version)
-      FIELD(owner_key)
+      FIELD(minimum_sigs)
+      FIELD(owner_keys)
       FIELD(etc)
       FIELD(meta_info)
     END_SERIALIZE()
@@ -1200,27 +1192,23 @@ namespace currency
     //END_BOOST_SERIALIZATION_TOTAL_FIELDS(0)
   };
 
-  typedef boost::variant<crypto::generic_schnorr_sig_s, crypto::eth_signature, crypto::eddsa_signature> gateway_signature_v;
+  //typedef boost::variant<crypto::generic_schnorr_sig_s, crypto::eth_signature, crypto::eddsa_signature> gateway_signature_v;
 
   struct gateway_sig
   {
     uint8_t version = 0;
-    gateway_signature_v s;
+    std::vector<gateway_owner_multisig_item> multisig; // size = 0 means "already have a sig for this gw address, look the previous sig" (only for non-mode-separate txs)
 
     BEGIN_VERSIONED_SERIALIZE(0, version)
-      FIELD(s)
+      FIELD(multisig)
     END_SERIALIZE()
-
-      //BEGIN_BOOST_SERIALIZATION()
-      //  BOOST_SERIALIZE(s)
-      //END_BOOST_SERIALIZATION_TOTAL_FIELDS(1)
   };
 
 
   typedef boost::variant<NLSAG_sig, void_sig, ZC_sig, zarcanum_sig, gateway_sig> signature_v;
 
   typedef boost::variant<zc_asset_surjection_proof, zc_outs_range_proof, zc_balance_proof, asset_operation_proof, asset_operation_ownership_proof, asset_operation_ownership_proof_eth,
-    gateway_address_ownership_proof, zc_gw_balance_proof, zc_tx_pub_key_proof, alias_operation_proof> proof_v;
+    zc_gw_balance_proof, alias_operation_proof> proof_v;
 
   //include backward compatibility defintions
   #include "currency_basic_backward_comp.inl"
@@ -1398,6 +1386,7 @@ namespace currency
   bool operator ==(const currency::ZC_sig& a, const currency::ZC_sig& b);
   bool operator ==(const currency::zarcanum_sig& a, const currency::zarcanum_sig& b);
   bool operator ==(const currency::ref_by_id& a, const currency::ref_by_id& b);
+  bool operator ==(const currency::gateway_owner_multisig_item& a, const currency::gateway_owner_multisig_item& b);
   bool operator ==(const currency::gateway_sig& a, const currency::gateway_sig& b);
 
   // TODO: REPLACE all of the following operators to "bool operator==(..) const = default" once we moved to C++20 -- sowle
@@ -1520,16 +1509,19 @@ SET_VARIANT_TAGS(currency::gateway_address_descriptor_operation, 73, "gateway_ad
 SET_VARIANT_TAGS(currency::gateway_address_descriptor_operation_register, 74, "gateway_address_descriptor_operation_register");
 SET_VARIANT_TAGS(currency::gateway_address_descriptor_operation_update, 75, "gateway_address_descriptor_operation_update"); 
 
-SET_VARIANT_TAGS(currency::gateway_address_ownership_proof, 76, "gateway_address_ownership_proof");
+//SET_VARIANT_TAGS(currency::gateway_address_ownership_proof, 76, "gateway_address_ownership_proof");
 SET_VARIANT_TAGS(crypto::generic_schnorr_sig_s, 70, "generic_schnorr_sig_s");
 SET_VARIANT_TAGS(currency::zc_gw_balance_proof, 77, "zc_gw_balance_proof");
 
 SET_VARIANT_TAGS(currency::etc_coinbase_block_cumulative_size, 78, "etc_coinbase_block_cumulative_size");
 
-SET_VARIANT_TAGS(currency::zc_tx_pub_key_proof, 79, "zc_tx_pub_key_proof");
+//SET_VARIANT_TAGS(currency::zc_tx_pub_key_proof, 79, "zc_tx_pub_key_proof");
 
 SET_VARIANT_TAGS(currency::alias_operation_proof, 80, "alias_operation_proof");
 
+SET_VARIANT_TAGS(crypto::slh_dsa_public_key, 81, "slh_dsa_public_key");
+SET_VARIANT_TAGS(crypto::slh_dsa_signature, 82, "slh_dsa_signature");
+SET_VARIANT_TAGS(currency::gateway_owner_multisig_item, 83, "gateway_owner_multisig_item");
 
 
 #undef SET_VARIANT_TAGS

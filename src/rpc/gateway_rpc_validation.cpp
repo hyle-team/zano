@@ -102,34 +102,11 @@ namespace currency
       }
     }
 
-    bool verify_owner_signature(const crypto::hash& hash, const gateway_owner_key_v& owner_key, const gateway_owner_signature_v& signature)
-    {
-      if (owner_key.type() == typeid(crypto::public_key))
-      {
-        if (signature.type() != typeid(crypto::generic_schnorr_sig_s))
-          return false;
-        return crypto::verify_schnorr_sig(hash, boost::get<crypto::public_key>(owner_key), boost::get<crypto::generic_schnorr_sig_s>(signature));
-      }
-      if (owner_key.type() == typeid(crypto::eth_public_key))
-      {
-        if (signature.type() != typeid(crypto::eth_signature))
-          return false;
-        return crypto::verify_eth_signature(hash, boost::get<crypto::eth_public_key>(owner_key), boost::get<crypto::eth_signature>(signature));
-      }
-      if (owner_key.type() == typeid(crypto::eddsa_public_key))
-      {
-        if (signature.type() != typeid(crypto::eddsa_signature))
-          return false;
-        return crypto::verify_eddsa_signature(hash, boost::get<crypto::eddsa_public_key>(owner_key), boost::get<crypto::eddsa_signature>(signature));
-      }
-      return false;
-    }
-
-    bool validate_input_signatures(const transaction& tx, const crypto::hash& tx_id, const blockchain_storage& blockchain, gateway_address_id_type& gateway_id, gateway_owner_key_v& owner_key, std::string& error)
+    bool validate_input_signatures(const transaction& tx, const crypto::hash& tx_id, const blockchain_storage& bcs, gateway_address_id_type& gateway_id, std::string& error)
     {
       if (tx.vin.empty())
       {
-        error = "Transaction has no gateway inputs";
+        error = "Transaction has no inputs";
         return false;
       }
       if (tx.signatures.size() != tx.vin.size())
@@ -138,7 +115,6 @@ namespace currency
         return false;
       }
 
-      bool gateway_id_initialized = false;
       for (size_t i = 0; i != tx.vin.size(); ++i)
       {
         if (tx.vin[i].type() != typeid(txin_gateway) || tx.signatures[i].type() != typeid(gateway_sig))
@@ -148,39 +124,20 @@ namespace currency
         }
 
         const txin_gateway& gateway_input = boost::get<txin_gateway>(tx.vin[i]);
-        if (!gateway_id_initialized)
+        if (i == 0)
         {
           gateway_id = gateway_input.gateway_addr;
-          gateway_id_initialized = true;
         }
         else if (gateway_input.gateway_addr != gateway_id)
         {
           error = "All transaction inputs must belong to the same gateway address";
           return false;
         }
-      }
-
-      auto gateway_data = blockchain.get_gateway_address_info(gateway_id);
-      if (!gateway_data || gateway_data->info_history.empty())
-      {
-        error = "Gateway address or its current owner was not found";
-        return false;
-      }
-      owner_key = gateway_data->info_history.back().owner_key;
-
-      for (size_t i = 0; i != tx.vin.size(); ++i)
-      {
-        const crypto::hash prefix_hash = prepare_prefix_hash_for_sign(tx, i, tx_id);
-        if (prefix_hash == null_hash)
+        
+        blockchain_storage::check_tx_inputs_context ctic{};
+        if (!bcs.check_tx_input(tx, i, gateway_input, tx_id, ctic))
         {
-          error = "Failed to prepare gateway input hash for signature verification";
-          return false;
-        }
-        const crypto::hash hash_to_verify = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, prefix_hash);
-        const gateway_sig& signature = boost::get<gateway_sig>(tx.signatures[i]);
-        if (!verify_owner_signature(hash_to_verify, owner_key, signature.s))
-        {
-          error = "Gateway input signature is not valid for the current owner key";
+          error = std::string("input #") + epst::num_to_string_fast(i) + ": signature is invalid";
           return false;
         }
       }
@@ -242,9 +199,9 @@ namespace currency
       return true;
     }
 
-    bool prevalidate_signed_transaction(const transaction& tx, const blobdata& tx_blob, const crypto::hash& tx_id, const blockchain_storage& blockchain, std::string& error)
+    bool prevalidate_signed_transaction(const transaction& tx, const blobdata& tx_blob, const crypto::hash& tx_id, const blockchain_storage& bcs, std::string& error)
     {
-      if (!prevalidate_transaction(tx, tx_blob, tx_id, blockchain, error))
+      if (!prevalidate_transaction(tx, tx_blob, tx_id, bcs, error))
         return false;
 
       if(!verify_transacion_proofs_witness(tx))
@@ -253,12 +210,13 @@ namespace currency
         return false;
       }
 
-      if (!blockchain.check_tx_inputs(tx, tx_id))
+      if (!bcs.check_tx_inputs(tx, tx_id))
       {
         error = "Transaction input validation failed";
         return false;
       }
       return true;
     }
-  }
-}
+
+  } // namespace gateway_rpc_validation
+} // namespace currency

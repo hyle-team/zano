@@ -5374,30 +5374,133 @@ namespace currency
   //------------------------------------------------------------------
 #define GATEWAY_ADDRESS_META_INFO_MAX_SIZE  4000
 
-  STATIC_CHECK_TYPE_TOTAL_FIELDS(gateway_address_descriptor_base, 4, "this is the reminder: check validate_gateway_descriptor_base_limits() for missing fields");
+  STATIC_CHECK_TYPE_TOTAL_FIELDS(gateway_address_descriptor_base, 5, "this is the reminder: check validate_gateway_descriptor_base() for missing fields");
   
-  bool validate_gateway_descriptor_base_limits(const gateway_address_descriptor_base& gadb)
+  bool validate_gateway_descriptor_base(const gateway_address_descriptor_base& gadb)
   {
     CHECK_AND_ASSERT_MES(gadb.meta_info.size() <= GATEWAY_ADDRESS_META_INFO_MAX_SIZE, false, "gw meta_info is too long: " << gadb.meta_info.size());
 
     CHECK_AND_ASSERT_MES(gadb.etc.empty(), false, "gw etc isn't empty");
 
+    // multisig sanity checks
+    CHECK_AND_ASSERT_MES(gadb.minimum_sigs != 0, false, "gw minimum_sigs is zero");
+    CHECK_AND_ASSERT_MES(gadb.minimum_sigs <= gadb.owner_keys.size(), false, "gw minimum_sigs (" << (int)gadb.minimum_sigs << ") doesn't match number of pub keys (" << gadb.owner_keys.size() << ")");
+    CHECK_AND_ASSERT_MES(gadb.owner_keys.size() <= UINT8_MAX, false, "gw owner pub keys count (" << gadb.owner_keys.size() << ") is too big");
+    size_t slh_dsa_pk_count = count_type_in_variant_container<crypto::slh_dsa_public_key>(gadb.owner_keys);
+    CHECK_AND_ASSERT_MES(slh_dsa_pk_count > 0, false, "gw owner keys must have at least one SLH-DSA public key");
+
+    std::set<gateway_owner_key_v> pk_set;
+    for(const auto& pk : gadb.owner_keys)
+      CHECK_AND_ASSERT_MES(pk_set.insert(pk).second, false, "gw owner keys have duplicates");
+
     return true;
   }
   //------------------------------------------------------------------
-  bool validate_gateway_descriptor_operation_limits(const gateway_address_descriptor_operation& gado)
+  bool validate_gateway_descriptor_operation(const gateway_address_descriptor_operation& gado)
   {
     VARIANT_SWITCH_BEGIN(gado.operation)
       VARIANT_CASE_CONST(gateway_address_descriptor_operation_register, gado_reg)
-        if (!validate_gateway_descriptor_base_limits(gado_reg.descriptor))
+        if (!validate_gateway_descriptor_base(gado_reg.descriptor))
           return false;
       VARIANT_CASE_CONST(gateway_address_descriptor_operation_update, gado_upd)
-        if (!validate_gateway_descriptor_base_limits(gado_upd.descriptor))
+        if (!validate_gateway_descriptor_base(gado_upd.descriptor))
           return false;
       VARIANT_CASE_OTHER()
         LOG_ERROR("unsupported gw operation: " << gado.operation.type().name());
         return false;
     VARIANT_SWITCH_END()
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool validate_gateway_descriptor_future_limits(const gateway_address_descriptor_base &gadb)
+  {
+    // idea: construct tx for {transfer, owner change} using the given gadb as current gw descriptor and compare it's blobsize against current limits
+    // we model a transaction with each input signature having 'slh_dsa_sigs_to_add' number of SLH-DSA signatures (7856 bytes) + 'small_sigs_to_add' schnorr signatures (64 bytes)
+    // intended to be checked at rpc/wallet level only
+
+    for(const auto& pk : gadb.owner_keys)
+    {
+      bool r = boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, pk);
+      CHECK_AND_ASSERT_MES(r, false, "gw owner keys have an invalid public key");
+    }
+
+    const size_t slh_dsa_keys_count = count_type_in_variant_container<crypto::slh_dsa_public_key>(gadb.owner_keys);
+    const size_t slh_dsa_sigs_to_add = std::min(static_cast<size_t>(gadb.minimum_sigs), slh_dsa_keys_count);
+    const size_t small_sigs_to_add = static_cast<size_t>(gadb.minimum_sigs) - slh_dsa_sigs_to_add;
+
+    auto model_sig0_in_tx = [&](transaction& tx) -> bool {
+      // populate multisig only for signature[0] because the real 2 gw ins tx will have it so (due to the multisig optimization)
+      currency::gateway_sig& gws0 = boost::get<currency::gateway_sig>(tx.signatures[0]);
+      for(size_t j = 0; j < slh_dsa_sigs_to_add; ++j)
+      {
+        currency::gateway_owner_multisig_item msi{};
+        msi.sig = crypto::slh_dsa_signature{};
+        gws0.multisig.push_back(msi);
+      }
+      for(size_t j = 0; j < small_sigs_to_add; ++j)
+      {
+        currency::gateway_owner_multisig_item msi{};
+        msi.sig = crypto::generic_schnorr_sig_s{};
+        gws0.multisig.push_back(msi);
+      }
+      return true;
+    };
+
+    account_base acc{};
+    acc.generate();
+    gateway_address_id_type gw_addr = acc.get_public_address().view_public_key;
+    static const crypto::public_key random_asset_id = crypto::c_point_H2.to_public_key();
+
+    finalize_tx_param ftp{};
+
+    // 1/2: transfer tx: 2 gw ins -> 2 zc outs
+    tx_source_entry tse{};
+    tse.gateway_origin = gw_addr;
+    tse.asset_id = native_coin_asset_id;
+    tse.amount = COIN;
+    tse.nonce = CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER;
+    ftp.sources.push_back(tse);
+    tse.asset_id = random_asset_id;
+    ftp.sources.push_back(tse); // the same gateway address, just different asset (as minimum required for transferring an asset)
+
+    ftp.prepared_destinations.emplace_back(COIN - TX_DEFAULT_FEE, acc.get_public_address());
+    ftp.prepared_destinations.emplace_back(COIN,                  acc.get_public_address(), random_asset_id);
+    ftp.tx_version = TRANSACTION_VERSION_POST_HF6;
+    ftp.tx_hardfork_id = ZANO_HARDFORK_08;
+    ftp.shuffle = true;
+    finalized_tx ft{};
+    CHECK_AND_ASSERT_MES(construct_tx(acc.get_keys(), ftp, ft), false, "validate_gateway_descriptor_future_limits: construct_tx failed");
+    CHECK_AND_ASSERT_EQ(ft.tx.signatures.size(), 2);
+    CHECK_AND_ASSERT_EQ(ft.tx.signatures[0].type(), typeid(gateway_sig));
+    CHECK_AND_ASSERT_EQ(ft.tx.signatures[1].type(), typeid(gateway_sig));
+    CHECK_AND_ASSERT_MES(model_sig0_in_tx(ft.tx), false, "model_sig0_in_tx failed");
+    CHECK_AND_ASSERT_MES(currency::generate_transacion_proofs_witness(ft.tx, ft.one_time_key), false, "validate_gateway_descriptor_future_limits: generate_transacion_proofs_witness failed");
+
+    blobdata blob = t_serializable_object_to_blob(ft.tx);
+    if (blob.size() > get_tx_pool_max_tx_blob_size(true, true))
+      return false;
+
+    // 2/2: gw update tx
+    ftp.sources.pop_back();                     // leave only one native coin input here to pay the fee
+    ftp.sources.front().amount = TX_DEFAULT_FEE;
+    ftp.prepared_destinations.clear();          // and no zero destinations, as in a real owner change tx
+    gateway_address_descriptor_operation_update op_upd{};
+    op_upd.address_id = gw_addr;
+    op_upd.descriptor = gadb;
+    gateway_address_descriptor_operation op{};
+    op.operation = op_upd;
+    ftp.extra.push_back(op);
+    ft = finalized_tx{};
+    CHECK_AND_ASSERT_MES(construct_tx(acc.get_keys(), ftp, ft), false, "validate_gateway_descriptor_future_limits: construct_tx failed");
+    CHECK_AND_ASSERT_EQ(ft.tx.signatures.size(), 1);
+    CHECK_AND_ASSERT_EQ(ft.tx.signatures[0].type(), typeid(gateway_sig));
+    CHECK_AND_ASSERT_MES(model_sig0_in_tx(ft.tx), false, "model_sig0_in_tx failed");
+    CHECK_AND_ASSERT_MES(currency::generate_transacion_proofs_witness(ft.tx, ft.one_time_key), false, "validate_gateway_descriptor_future_limits: generate_transacion_proofs_witness failed");
+
+    blob = t_serializable_object_to_blob(ft.tx);
+    if (blob.size() > get_tx_pool_max_tx_blob_size(true, true))
+      return false;
+
     return true;
   }
   //------------------------------------------------------------------
@@ -5500,9 +5603,14 @@ namespace currency
     return a.n == b.n && a.tx_id == b.tx_id;
   }
   //--------------------------------------------------------------------------------
+  bool operator ==(const currency::gateway_owner_multisig_item& a, const currency::gateway_owner_multisig_item& b)
+  {
+    return a.version == b.version && a.pk_index == b.pk_index && a.sig == b.sig;
+  }
+  //--------------------------------------------------------------------------------
   bool operator ==(const currency::gateway_sig& a, const currency::gateway_sig& b)
   {
-    return a.s == b.s;
+    return a.version == b.version && a.multisig == b.multisig;
   }
 
   //--------------------------------------------------------------------------------

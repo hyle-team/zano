@@ -12,6 +12,9 @@
   #include <openssl/ecdsa.h>
   #include <openssl/obj_mac.h>
   #include <openssl/bn.h>
+  #if defined(__GNUC__) && !defined(__clang__)
+    #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+  #endif
 #else
   #include "bitcoin-secp256k1/include/secp256k1.h"
 #endif

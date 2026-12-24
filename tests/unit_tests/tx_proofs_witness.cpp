@@ -64,13 +64,17 @@ namespace
 
     tx.attachment.push_back(std::string("attachment"));
 
+    gateway_owner_multisig_item msi{};
+    msi.sig = random_sig();
     gateway_sig gs{};
-    gs.s = random_sig();
+    gs.multisig.push_back(msi);
     tx.signatures.push_back(gs);
 
-    zc_tx_pub_key_proof pk_proof{};
-    pk_proof.ss = random_sig();
-    tx.proofs.push_back(pk_proof);
+    zc_balance_proof balance_proof{};
+    balance_proof.dss.c  = crypto::scalar_t::random();
+    balance_proof.dss.y0 = crypto::scalar_t::random();
+    balance_proof.dss.y1 = crypto::scalar_t::random();
+    tx.proofs.push_back(balance_proof);
   }
 
   void set_random_witness(transaction& tx)
@@ -100,11 +104,11 @@ namespace
       { "vout",               [](transaction& tx) { boost::get<tx_out_zarcanum>(tx.vout[0]).encrypted_amount += 1; } },
       { "attachment",         [](transaction& tx) { boost::get<std::string>(tx.attachment[0]) += "x"; } },
       { "attachment removed", [](transaction& tx) { tx.attachment.clear(); } },
-      { "signature",          [](transaction& tx) { boost::get<gateway_sig>(tx.signatures[0]).s = random_sig(); } },
+      { "signature",          [](transaction& tx) { boost::get<gateway_sig>(tx.signatures[0]).multisig[0].sig = random_sig(); } },
       { "signature added",    [](transaction& tx) { tx.signatures.push_back(void_sig{}); } },
       { "signature removed",  [](transaction& tx) { tx.signatures.clear(); } },
-      { "proof",              [](transaction& tx) { boost::get<zc_tx_pub_key_proof>(tx.proofs[0]).ss = random_sig(); } },
-      { "proof added",        [](transaction& tx) { tx.proofs.push_back(zc_tx_pub_key_proof{}); } },
+      { "proof",              [](transaction& tx) { boost::get<zc_balance_proof>(tx.proofs[0]).dss.c = crypto::scalar_t::random(); } },
+      { "proof added",        [](transaction& tx) { tx.proofs.push_back(zc_balance_proof{}); } },
       { "proof removed",      [](transaction& tx) { tx.proofs.clear(); } }
     };
   }
@@ -551,27 +555,27 @@ TEST(tx_proofs_witness, verify_fails_on_bad_witness)
 
 TEST(tx_proofs_witness, witness_is_not_interchangeable_with_other_tx_key_signatures)
 {
-  // zc_tx_pub_key_proof is a Schnorr signature made with the same tx secret key, so the two must sign different messages
+  // the tx secret key also signs other messages (balance proofs sign the tx id), so the witness must sign a different one
   transaction tx{};
   tx_generation_context ctx{};
   make_tx(tx, ctx);
   ASSERT_TRUE(generate_transacion_proofs_witness(tx, ctx));
   ASSERT_TRUE(verify_transacion_proofs_witness(tx));
 
-  const crypto::hash pk_proof_msg = crypto::hash_helper_t::h(CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF, get_transaction_hash(tx));
-  ASSERT_NE(full_hash_without_witness(tx), pk_proof_msg);
+  const crypto::hash tx_id = get_transaction_hash(tx);
+  ASSERT_NE(full_hash_without_witness(tx), tx_id);
 
-  // the witness is not a tx pub key proof
-  ASSERT_FALSE(crypto::verify_schnorr_sig(pk_proof_msg, ctx.tx_key.pub, tx.proofs_witness[0]));
+  // the witness is not a signature of the tx id
+  ASSERT_FALSE(crypto::verify_schnorr_sig(tx_id, ctx.tx_key.pub, tx.proofs_witness[0]));
 
   {
-    // a tx pub key proof is not a witness
-    crypto::generic_schnorr_sig_s pk_proof{};
-    ASSERT_TRUE(crypto::generate_schnorr_sig(pk_proof_msg, ctx.tx_key.sec, pk_proof));
-    ASSERT_TRUE(crypto::verify_schnorr_sig(pk_proof_msg, ctx.tx_key.pub, pk_proof));
+    // a signature of the tx id is not a witness
+    crypto::generic_schnorr_sig_s tx_id_sig{};
+    ASSERT_TRUE(crypto::generate_schnorr_sig(tx_id, ctx.tx_key.sec, tx_id_sig));
+    ASSERT_TRUE(crypto::verify_schnorr_sig(tx_id, ctx.tx_key.pub, tx_id_sig));
     transaction t = tx;
-    t.proofs_witness[0] = pk_proof;
-    EXPECT_FALSE(verify_transacion_proofs_witness(t)) << "tx pub key proof is taken for a witness";
+    t.proofs_witness[0] = tx_id_sig;
+    EXPECT_FALSE(verify_transacion_proofs_witness(t)) << "a signature of the tx id is taken for a witness";
   }
   {
     // a signature of the bare blob hash (no domain separation tag) is not a witness

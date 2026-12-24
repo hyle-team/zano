@@ -372,6 +372,8 @@ namespace currency
   bool verify_balance_proof_hf4(const transaction& tx, const crypto::hash& tx_id, uint64_t additional_inputs_amount_and_fees_for_mining_tx = 0);
   bool verify_balance_proof_hf6(const transaction& tx, const crypto::hash& tx_id, uint64_t additional_inputs_amount_and_fees_for_mining_tx = 0) noexcept;
 
+  bool verify_gateway_multisig(const crypto::hash& m, const gateway_address_descriptor_base& gadb, const std::vector<gateway_owner_multisig_item>& multisig) noexcept;
+
   std::string transform_tx_to_str(const transaction& tx);
   transaction transform_str_to_tx(const std::string& tx_str);
   bool check_single_tx_range_proofs(const transaction& tx, const crypto::hash& tx_id);

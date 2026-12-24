@@ -73,7 +73,7 @@ namespace
     gateway_address_descriptor_operation gwdo{};
     gateway_address_descriptor_operation_register gwdo_reg{};
     gwdo_reg.view_pub_key = gw_view.pub;
-    gwdo_reg.descriptor.owner_key = gw_spend.pub;
+    CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(gwdo_reg.descriptor, gw_spend.pub));
     gwdo.operation = gwdo_reg;
     MAKE_TX_EXTRA_ATTACH_FEE(events, tx_reg, miner_acc, miner_acc, 0, CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE, top_block, std::vector<extra_v>({ gwdo }), empty_attachment);
     MAKE_NEXT_BLOCK_TX1(events, blk_reg, top_block, miner_acc, tx_reg);

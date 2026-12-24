@@ -145,6 +145,9 @@ public: \
 #define KV_SERIALIZE_POD_AS_HEX_STRING_N(varialble, val_name) \
 	KV_SERIALIZE_CUSTOM_N(varialble, std::string, epee::transform_t_pod_to_str<decltype(varialble)>, epee::transform_str_to_t_pod<decltype(varialble)>, val_name)
 
+#define KV_SERIALIZE_POD_AS_BASE64_STRING_N(variable, val_name) \
+	KV_SERIALIZE_CUSTOM_N(variable, std::string, epee::transform_t_pod_to_base64_str<decltype(variable)>, epee::transform_base64_str_to_t_pod<decltype(variable)>, val_name)
+
 #define KV_SERIALIZE_BLOB_AS_HEX_STRING_N(varialble, val_name) \
 	KV_SERIALIZE_CUSTOM_N(varialble, std::string, epee::transform_binbuf_to_hexstr, epee::transform_hexstr_to_binbuff, val_name)
 
@@ -179,6 +182,7 @@ public: \
 #define KV_SERIALIZE_CONTAINER_POD_AS_HEX(varialble)             KV_SERIALIZE_CONTAINER_POD_AS_HEX_N(varialble, #varialble)
 #define KV_SERIALIZE_CUSTOM(varialble, stored_type, from_v_to_stored, from_stored_to_v)    KV_SERIALIZE_CUSTOM_N(varialble, stored_type, from_v_to_stored, from_stored_to_v, #varialble)
 #define KV_SERIALIZE_POD_AS_HEX_STRING(varialble)                KV_SERIALIZE_POD_AS_HEX_STRING_N(varialble, #varialble)
+#define KV_SERIALIZE_POD_AS_BASE64_STRING(variable)              KV_SERIALIZE_POD_AS_BASE64_STRING_N(variable, #variable)
 #define KV_SERIALIZE_BLOB_AS_HEX_STRING(varialble)               KV_SERIALIZE_BLOB_AS_HEX_STRING_N(varialble, #varialble)
 #define KV_SERIALIZE_BLOB_AS_BASE64_STRING(variable)             KV_SERIALIZE_BLOB_AS_BASE64_STRING_N(variable, #variable)
     

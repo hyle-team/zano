@@ -6293,37 +6293,20 @@ void wallet2::fill_adb_version_based_onhardfork(currency::asset_descriptor_base&
 //----------------------------------------------------------------------------------------------------
 void wallet2::register_gateway_address(const wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request& req, wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response& res, currency::finalized_tx& ft)
 {
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(crypto::is_pub_key_valid_nonzero(req.view_pub_key), "Invalid gateway view public key");
+
   gateway_address_descriptor_operation_register operation_register = {};
   gateway_address_descriptor_operation gateway_operation = {};
 
-  size_t count_keys = 0;
-  if(req.descriptor_info.opt_owner_custom_schnorr_pub_key)
-    count_keys++;
-  if(req.descriptor_info.opt_owner_eddsa_pub_key)
-    count_keys++;
-  if(req.descriptor_info.opt_owner_ecdsa_pub_key)
-    count_keys++;
+  bool r = req.descriptor_info.to_gateway_address_descriptor_base(operation_register.descriptor);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "invalid operation descriptor provided");
 
-  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(count_keys == 1, "Exactly one owner public key must be provided");
-  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(crypto::is_pub_key_valid_nonzero(req.view_pub_key), "Invalid gateway view public key");
+  r = validate_gateway_descriptor_base(operation_register.descriptor);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "gateway descriptor is invalid");
 
-  if(req.descriptor_info.opt_owner_custom_schnorr_pub_key)
-  {
-    operation_register.descriptor.owner_key = req.descriptor_info.opt_owner_custom_schnorr_pub_key.value();
-  }
-  else if(req.descriptor_info.opt_owner_eddsa_pub_key)
-  {
-    operation_register.descriptor.owner_key = req.descriptor_info.opt_owner_eddsa_pub_key.value();
-  }
-  else if(req.descriptor_info.opt_owner_ecdsa_pub_key)
-  {
-    operation_register.descriptor.owner_key = req.descriptor_info.opt_owner_ecdsa_pub_key.value();
-  }
+  r = validate_gateway_descriptor_future_limits(operation_register.descriptor);
+  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(r, "gateway operation descriptor is out of limits (perhaps, multisig pubkeys count)");
 
-  const bool owner_key_valid = boost::apply_visitor([](const auto& key) { return crypto::is_pub_key_valid_nonzero(key); }, operation_register.descriptor.owner_key);
-  WLT_THROW_IF_FALSE_WALLET_CMN_ERR_EX(owner_key_valid, "Invalid gateway owner public key");
-
-  operation_register.descriptor.meta_info = req.descriptor_info.meta_info;
   operation_register.view_pub_key = req.view_pub_key;
   gateway_operation.operation = operation_register;
 

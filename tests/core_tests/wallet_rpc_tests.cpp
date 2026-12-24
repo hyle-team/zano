@@ -2180,7 +2180,7 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   // register gw address
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req = {};
   gw_reg_req.view_pub_key = gw_addr_public_key;
-  gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key = gw_owner_public_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(gw_reg_req.descriptor_info, gw_owner_public_key));
   gw_reg_req.descriptor_info.meta_info = "sdcscsdc";
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
 
@@ -2202,16 +2202,18 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
     CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway view public key"));
     invalid_req.view_pub_key = gw_addr_public_key;
 
-    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
-    CHECK_AND_ASSERT_TRUE(check_rejection("Exactly one owner public key must be provided"));
-    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key = torsion_key;
-    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
-    invalid_req.descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
-    invalid_req.descriptor_info.opt_owner_eddsa_pub_key = crypto::eddsa_public_key{};
-    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
-    invalid_req.descriptor_info.opt_owner_eddsa_pub_key.reset();
-    invalid_req.descriptor_info.opt_owner_ecdsa_pub_key = crypto::eth_public_key{};
-    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    invalid_req.descriptor_info.owner_pub_keys.front() = currency::gateway_owner_pubkey_entry{};
+    CHECK_AND_ASSERT_TRUE(check_rejection("invalid operation descriptor provided"));
+
+    auto check_invalid_owner_key = [&](const auto& owner_pk) -> bool
+    {
+      CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(invalid_req.descriptor_info, owner_pk));
+      return check_rejection("gateway operation descriptor is out of limits");
+    };
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(torsion_key));
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(crypto::eddsa_public_key{}));
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(crypto::eth_public_key{}));
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(crypto::slh_dsa_public_key{}));
   }
 
   // register gw address using invalid view key (with a nonzero torsion component)
@@ -2284,8 +2286,7 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.balances.size(), 0);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.gateway_view_pub_key, gw_addr_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.meta_info, gw_reg_req.descriptor_info.meta_info);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_owner_public_key);
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(gw_get_info_resp.descriptor_info, gw_reg_req.descriptor_info));
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.payment_id, "");
 
 
@@ -2325,8 +2326,7 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   CHECK_AND_ASSERT_EQ(gw_balances[deployed_asset_id],     10);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.gateway_view_pub_key, gw_addr_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.meta_info, gw_reg_req.descriptor_info.meta_info);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_owner_public_key);
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(gw_get_info_resp.descriptor_info, gw_reg_req.descriptor_info));
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.payment_id, "");
 
   // decrypt the ZC -> GW tx and make sure gateway outputs decode with the correct amount and asset id
@@ -2373,11 +2373,10 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request gw_sign_transfer_req = {};
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response gw_sign_transfer_resp = {}; 
 
-  //TODO: gw_sign_transfer_req.opt_custom_schnorr_signature =
   crypto::generic_schnorr_sig_s sig{};
   r = crypto::generate_schnorr_sig(gw_create_transfer_resp.tx_hash_to_sign, gw_owner_secret_key, sig);
   CHECK_AND_ASSERT_MES(r, false, "failed to call generate_schnorr_sig");
-  gw_sign_transfer_req.opt_custom_schnorr_signature = sig;
+  gw_sign_transfer_req.multisig = { make_gw_multisig_entry(0, sig) };
   gw_sign_transfer_req.tx_blob = gw_create_transfer_resp.tx_blob;
   gw_sign_transfer_req.tx_id = gw_create_transfer_resp.tx_id;
   gw_sign_transfer_req.tx_secret_key = gw_create_transfer_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -2426,8 +2425,7 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   CHECK_AND_ASSERT_EQ(gw_balances[deployed_asset_id],     2);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.gateway_view_pub_key, gw_addr_public_key);
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.meta_info, gw_reg_req.descriptor_info.meta_info);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(gw_get_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), gw_owner_public_key);
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(gw_get_info_resp.descriptor_info, gw_reg_req.descriptor_info));
   CHECK_AND_ASSERT_EQ(gw_get_info_resp.payment_id, "");
 
   //payment_id tests + history 
@@ -2520,6 +2518,8 @@ bool wallet_rpc_gateway_address::c1(currency::core& c, size_t ev_index, const st
   return true;
 }
 
+//------------------------------------------------------------------------------
+
 wallet_rpc_gateway_signatures::wallet_rpc_gateway_signatures()
 {
   REGISTER_CALLBACK_METHOD(wallet_rpc_gateway_signatures, c1);
@@ -2579,7 +2579,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request eth_gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response eth_gw_reg_resp = {};
   eth_gw_reg_req.view_pub_key= eth_gw_view_pub_key;
-  eth_gw_reg_req.descriptor_info.opt_owner_ecdsa_pub_key = eth_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(eth_gw_reg_req.descriptor_info, eth_owner_pub_key));
   eth_gw_reg_req.descriptor_info.meta_info = "eth-gw-test";
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", eth_gw_reg_req, eth_gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address (ETH) failed");
@@ -2588,7 +2588,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   r = mine_next_pow_blocks_in_playtime(m_accounts[MINER_ACC_IDX].get_public_address(), c, 3);
   CHECK_AND_ASSERT_TRUE(r);
 
-  // verify ETH gateway,descriptor must contain only opt_owner_ecdsa_pub_key
+  // verify ETH gateway, descriptor must contain exactly the registered owner keys
   currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::request eth_gw_info_req = {};
   currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::response eth_gw_info_resp = {};
   eth_gw_info_req.gateway_address = eth_gw_reg_resp.address;
@@ -2596,10 +2596,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   CHECK_AND_ASSERT_MES(r, false, "gateway_get_address_info (ETH) failed");
   CHECK_AND_ASSERT_EQ(eth_gw_info_resp.balances.size(), 0);
   CHECK_AND_ASSERT_EQ(eth_gw_info_resp.gateway_view_pub_key, eth_gw_view_pub_key);
-  CHECK_AND_ASSERT_EQ(eth_gw_info_resp.descriptor_info.opt_owner_ecdsa_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(eth_gw_info_resp.descriptor_info.opt_owner_ecdsa_pub_key.value(), eth_owner_pub_key);
-  CHECK_AND_ASSERT_EQ(eth_gw_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), false);
-  CHECK_AND_ASSERT_EQ(eth_gw_info_resp.descriptor_info.opt_owner_eddsa_pub_key.has_value(), false);
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(eth_gw_info_resp.descriptor_info, eth_gw_reg_req.descriptor_info));
 
   miner_wlt->refresh();
   tools::wallet_public::COMMAND_RPC_TRANSFER::request  tr_to_eth_gw_req = {};
@@ -2651,7 +2648,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
 
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request eth_sign_req = {};
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response eth_sign_resp = {};
-  eth_sign_req.opt_ecdsa_signature = eth_sig;
+  eth_sign_req.multisig = { make_gw_multisig_entry(0, eth_sig) };
   eth_sign_req.tx_blob = eth_gw_create_resp.tx_blob;
   eth_sign_req.tx_id = eth_gw_create_resp.tx_id;
   eth_sign_req.tx_secret_key = eth_gw_create_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -2666,7 +2663,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
 
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request wrong_eth_sign_req = eth_sign_req;
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response wrong_eth_sign_resp = {};
-  wrong_eth_sign_req.opt_ecdsa_signature = wrong_eth_sig;
+  wrong_eth_sign_req.multisig = { make_gw_multisig_entry(0, wrong_eth_sig) };
   r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_sign_transfer", wrong_eth_sign_req, wrong_eth_sign_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer (ETH, wrong owner) RPC call failed");
   CHECK_AND_ASSERT_EQ(wrong_eth_sign_resp.status, API_RETURN_CODE_BAD_ARG);
@@ -2713,7 +2710,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request eddsa_gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response eddsa_gw_reg_resp = {};
   eddsa_gw_reg_req.view_pub_key = eddsa_gw_view_pub_key;
-  eddsa_gw_reg_req.descriptor_info.opt_owner_eddsa_pub_key = eddsa_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(eddsa_gw_reg_req.descriptor_info, eddsa_owner_pub_key));
   eddsa_gw_reg_req.descriptor_info.meta_info = "eddsa-gw-test";
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", eddsa_gw_reg_req, eddsa_gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address (EdDSA) failed");
@@ -2729,10 +2726,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   CHECK_AND_ASSERT_MES(r, false, "gateway_get_address_info (EdDSA) failed");
   CHECK_AND_ASSERT_EQ(eddsa_gw_info_resp.balances.size(), 0);
   CHECK_AND_ASSERT_EQ(eddsa_gw_info_resp.gateway_view_pub_key, eddsa_gw_view_pub_key);
-  CHECK_AND_ASSERT_EQ(eddsa_gw_info_resp.descriptor_info.opt_owner_eddsa_pub_key.has_value(), true);
-  CHECK_AND_ASSERT_EQ(eddsa_gw_info_resp.descriptor_info.opt_owner_eddsa_pub_key.value(), eddsa_owner_pub_key);
-  CHECK_AND_ASSERT_EQ(eddsa_gw_info_resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), false);
-  CHECK_AND_ASSERT_EQ(eddsa_gw_info_resp.descriptor_info.opt_owner_ecdsa_pub_key.has_value(), false);
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(eddsa_gw_info_resp.descriptor_info, eddsa_gw_reg_req.descriptor_info));
 
   miner_wlt->refresh();
   tools::wallet_public::COMMAND_RPC_TRANSFER::request  tr_to_eddsa_gw_req  = {};
@@ -2770,7 +2764,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
 
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request eddsa_sign_req = {};
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response eddsa_sign_resp = {};
-  eddsa_sign_req.opt_eddsa_signature = eddsa_sig;
+  eddsa_sign_req.multisig = { make_gw_multisig_entry(0, eddsa_sig) };
   eddsa_sign_req.tx_blob = eddsa_gw_create_resp.tx_blob;
   eddsa_sign_req.tx_id = eddsa_gw_create_resp.tx_id;
   eddsa_sign_req.tx_secret_key = eddsa_gw_create_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -2787,7 +2781,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
 
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request wrong_eddsa_sign_req = eddsa_sign_req;
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response wrong_eddsa_sign_resp = {};
-  wrong_eddsa_sign_req.opt_eddsa_signature = wrong_eddsa_sig;
+  wrong_eddsa_sign_req.multisig = { make_gw_multisig_entry(0, wrong_eddsa_sig) };
   r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_sign_transfer", wrong_eddsa_sign_req, wrong_eddsa_sign_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer (EdDSA, wrong owner) RPC call failed");
   CHECK_AND_ASSERT_EQ(wrong_eddsa_sign_resp.status, API_RETURN_CODE_BAD_ARG);
@@ -2815,6 +2809,7 @@ bool wallet_rpc_gateway_signatures::c1(currency::core& c, size_t ev_index, const
   return true;
 }
 
+//------------------------------------------------------------------------------
 
 wallet_rpc_gateway_illegal_asset_id::wallet_rpc_gateway_illegal_asset_id()
 {
@@ -2865,7 +2860,7 @@ bool wallet_rpc_gateway_illegal_asset_id::c1(currency::core& c, size_t ev_index,
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request eth_gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response eth_gw_reg_resp = {};
   eth_gw_reg_req.view_pub_key = eth_gw_view_pub_key;
-  eth_gw_reg_req.descriptor_info.opt_owner_ecdsa_pub_key = eth_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(eth_gw_reg_req.descriptor_info, eth_owner_pub_key));
   eth_gw_reg_req.descriptor_info.meta_info = "illegal-asset-id-test";
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", eth_gw_reg_req, eth_gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address ETH failed");
@@ -2960,6 +2955,8 @@ bool wallet_rpc_gateway_illegal_asset_id::c1(currency::core& c, size_t ev_index,
   return true;
 }
 
+//------------------------------------------------------------------------------
+
 wallet_rpc_gateway_overspend::wallet_rpc_gateway_overspend()
 {
   REGISTER_CALLBACK_METHOD(wallet_rpc_gateway_overspend, c1);
@@ -3017,7 +3014,7 @@ bool wallet_rpc_gateway_overspend::c1(currency::core& c, size_t ev_index, const 
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request eth_gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response eth_gw_reg_resp = {};
   eth_gw_reg_req.view_pub_key = eth_gw_view_pub_key;
-  eth_gw_reg_req.descriptor_info.opt_owner_ecdsa_pub_key = eth_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(eth_gw_reg_req.descriptor_info, eth_owner_pub_key));
   eth_gw_reg_req.descriptor_info.meta_info = "overspend-test";
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", eth_gw_reg_req, eth_gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address ETH failed");
@@ -3223,6 +3220,8 @@ bool wallet_rpc_gateway_overspend::c1(currency::core& c, size_t ev_index, const 
   return true;
 }
 
+//------------------------------------------------------------------------------
+
 wallet_rpc_gateway_service_entries::wallet_rpc_gateway_service_entries()
 {
   REGISTER_CALLBACK_METHOD(wallet_rpc_gateway_service_entries, c1);
@@ -3274,7 +3273,7 @@ bool wallet_rpc_gateway_service_entries::c1(currency::core& c, size_t ev_index, 
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
   gw_reg_req.view_pub_key= gw_view_pub_key;
-  gw_reg_req.descriptor_info.opt_owner_ecdsa_pub_key = eth_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(gw_reg_req.descriptor_info, eth_owner_pub_key));
   gw_reg_req.descriptor_info.meta_info = "omg im meta info, show me!";
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
@@ -3330,7 +3329,7 @@ bool wallet_rpc_gateway_service_entries::c1(currency::core& c, size_t ev_index, 
 
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request sign_req = {};
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response sign_resp = {};
-  sign_req.opt_ecdsa_signature = eth_sig;
+  sign_req.multisig = { make_gw_multisig_entry(0, eth_sig) };
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
   sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -3399,6 +3398,8 @@ bool wallet_rpc_gateway_service_entries::c1(currency::core& c, size_t ev_index, 
   return true;
 }
 
+//------------------------------------------------------------------------------
+
 wallet_rpc_gateway_history_after_outgoing::wallet_rpc_gateway_history_after_outgoing()
 {
   REGISTER_CALLBACK_METHOD(wallet_rpc_gateway_history_after_outgoing, c1);
@@ -3452,7 +3453,7 @@ bool wallet_rpc_gateway_history_after_outgoing::c1(currency::core& c, size_t /*e
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
   gw_reg_req.view_pub_key = gw_view_pub_key;
-  gw_reg_req.descriptor_info.opt_owner_ecdsa_pub_key = eth_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(gw_reg_req.descriptor_info, eth_owner_pub_key));
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
 
@@ -3502,7 +3503,7 @@ bool wallet_rpc_gateway_history_after_outgoing::c1(currency::core& c, size_t /*e
 
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request sign_req = {};
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response sign_resp = {};
-  sign_req.opt_ecdsa_signature = eth_sig;
+  sign_req.multisig = { make_gw_multisig_entry(0, eth_sig) };
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
   sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -3535,6 +3536,8 @@ bool wallet_rpc_gateway_history_after_outgoing::c1(currency::core& c, size_t /*e
 
   return true;
 }
+
+//------------------------------------------------------------------------------
 
 wallet_rpc_gateway_reorg_spend::wallet_rpc_gateway_reorg_spend()
 {
@@ -3586,7 +3589,7 @@ bool wallet_rpc_gateway_reorg_spend::c1(currency::core& c, size_t ev_index, cons
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
   gw_reg_req.view_pub_key = gw_view_pub_key;
-  gw_reg_req.descriptor_info.opt_owner_ecdsa_pub_key = eth_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(gw_reg_req.descriptor_info, eth_owner_pub_key));
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
 
@@ -3646,7 +3649,7 @@ bool wallet_rpc_gateway_reorg_spend::c1(currency::core& c, size_t ev_index, cons
 
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request sign_req = {};
   currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response sign_resp = {};
-  sign_req.opt_ecdsa_signature = eth_sig;
+  sign_req.multisig = { make_gw_multisig_entry(0, eth_sig) };
   sign_req.tx_blob = ct_resp.tx_blob;
   sign_req.tx_id = ct_resp.tx_id;
   sign_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -3676,6 +3679,8 @@ bool wallet_rpc_gateway_reorg_spend::c1(currency::core& c, size_t ev_index, cons
   LOG_PRINT_GREEN_L0("wallet_rpc_gateway_reorg_spend passed: spend tx rolled back, balance restored");
   return true;
 }
+
+//------------------------------------------------------------------------------
 
 wallet_rpc_gateway_reorg_receive::wallet_rpc_gateway_reorg_receive()
 {
@@ -3726,7 +3731,7 @@ bool wallet_rpc_gateway_reorg_receive::c1(currency::core& c, size_t ev_index, co
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
   gw_reg_req.view_pub_key = gw_view_pub_key;
-  gw_reg_req.descriptor_info.opt_owner_ecdsa_pub_key = eth_owner_pub_key;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(gw_reg_req.descriptor_info, eth_owner_pub_key));
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
 
@@ -3777,6 +3782,8 @@ bool wallet_rpc_gateway_reorg_receive::c1(currency::core& c, size_t ev_index, co
   LOG_PRINT_GREEN_L0("wallet_rpc_gateway_reorg_receive passed: funding tx rolled back, balance restored to 0");
   return true;
 }
+
+//------------------------------------------------------------------------------
 
 // wallet_rpc_gateway_owner_change_altchain
 //
@@ -3856,7 +3863,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req = {};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp = {};
   gw_reg_req.view_pub_key = gw_view_pub;
-  gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key = old_owner_pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(gw_reg_req.descriptor_info, old_owner_pub));
   gw_reg_req.descriptor_info.meta_info = "owner_change_altchain_test";
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
@@ -3899,9 +3906,8 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
     req.gateway_address = gw_reg_resp.address;
     bool ok = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_get_address_info", req, resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_get_address_info failed");
-    CHECK_AND_ASSERT_MES(resp.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value(), false, "owner key not set");
-    CHECK_AND_ASSERT_MES(resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value() == expected_owner, false,
-      "gw owner mismatch: expected " << expected_owner << ", got " << resp.descriptor_info.opt_owner_custom_schnorr_pub_key.value());
+    CHECK_AND_ASSERT_MES(!resp.descriptor_info.owner_pub_keys.empty() && resp.descriptor_info.owner_pub_keys[0].opt_custom_schnorr_pub_key == expected_owner, false,
+      "gw owner mismatch: expected " << expected_owner << " as owner key #0");
     return true;
   };
 
@@ -3933,7 +3939,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
 
     currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request st_req = {};
     currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response st_resp = {};
-    st_req.opt_custom_schnorr_signature = sig;
+    st_req.multisig = { make_gw_multisig_entry(0, sig) };
     st_req.tx_blob = ct_resp.tx_blob;
     st_req.tx_id = ct_resp.tx_id;
     st_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -3949,24 +3955,19 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req = {};
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response oc_resp = {};
     oc_req.address_id = gw_view_pub;
-    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = new_pub;
+    CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(oc_req.new_descriptor_info, new_pub));
     oc_req.fee = TESTS_DEFAULT_FEE;
     oc_req.nonce = gw_nonce;
     bool ok = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_create_owner_change", oc_req, oc_resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_create_owner_change failed");
 
-    crypto::generic_schnorr_sig_s transfer_sig{};
-    ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_transfer, current_owner_sec, transfer_sig);
-    CHECK_AND_ASSERT_MES(ok, false, "generate_schnorr_sig (transfer) for owner change failed");
-
     crypto::generic_schnorr_sig_s ownership_sig{};
-    ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_ownership, current_owner_sec, ownership_sig);
+    ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign, current_owner_sec, ownership_sig);
     CHECK_AND_ASSERT_MES(ok, false, "generate_schnorr_sig (ownership) for owner change failed");
 
     currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request so_req = {};
     currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response so_resp = {};
-    so_req.opt_transfer_custom_schnorr_signature = transfer_sig;
-    so_req.opt_ownership_custom_schnorr_signature = ownership_sig;
+    so_req.multisig = { make_gw_multisig_entry(0, ownership_sig) };
     so_req.tx_blob = oc_resp.tx_blob;
     so_req.tx_id = oc_resp.tx_id;
     so_req.tx_secret_key = oc_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -3984,25 +3985,26 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
       CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), pool_size_before_no_key);
     }
 
-    crypto::generic_schnorr_sig_s wrong_transfer_sig{};
-    ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_transfer, new_owner_sec, wrong_transfer_sig);
-    CHECK_AND_ASSERT_MES(ok, false, "generate_schnorr_sig (wrong transfer owner) failed");
-    currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request wrong_transfer_req = so_req;
-    currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response wrong_transfer_resp = {};
-    wrong_transfer_req.opt_transfer_custom_schnorr_signature = wrong_transfer_sig;
-    const size_t pool_size_before_wrong_transfer = c.get_pool_transactions_count();
-    ok = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_submit_owner_change", wrong_transfer_req, wrong_transfer_resp);
-    CHECK_AND_ASSERT_MES(ok, false, "gateway_submit_owner_change (wrong transfer signature) RPC call failed");
-    CHECK_AND_ASSERT_EQ(wrong_transfer_resp.status, API_RETURN_CODE_BAD_ARG);
-    CHECK_AND_ASSERT_MES(!wrong_transfer_resp.status_error.empty(), false, "gateway_submit_owner_change (wrong transfer signature) returned no error details");
-    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), pool_size_before_wrong_transfer);
+    // the current owner's signature over the hash a regular gw transfer of this tx would sign
+    crypto::generic_schnorr_sig_s transfer_hash_sig{};
+    ok = crypto::generate_schnorr_sig(crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, oc_resp.tx_id), current_owner_sec, transfer_hash_sig);
+    CHECK_AND_ASSERT_MES(ok, false, "generate_schnorr_sig (transfer hash) failed");
+    currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request transfer_hash_req = so_req;
+    currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response transfer_hash_resp = {};
+    transfer_hash_req.multisig = { make_gw_multisig_entry(0, transfer_hash_sig) };
+    const size_t pool_size_before_transfer_hash = c.get_pool_transactions_count();
+    ok = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_submit_owner_change", transfer_hash_req, transfer_hash_resp);
+    CHECK_AND_ASSERT_MES(ok, false, "gateway_submit_owner_change (signature over the transfer hash) RPC call failed");
+    CHECK_AND_ASSERT_EQ(transfer_hash_resp.status, API_RETURN_CODE_BAD_ARG);
+    CHECK_AND_ASSERT_MES(!transfer_hash_resp.status_error.empty(), false, "gateway_submit_owner_change (signature over the transfer hash) returned no error details");
+    CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), pool_size_before_transfer_hash);
 
     crypto::generic_schnorr_sig_s wrong_ownership_sig{};
-    ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_ownership, new_owner_sec, wrong_ownership_sig);
+    ok = crypto::generate_schnorr_sig(oc_resp.hash_to_sign, new_owner_sec, wrong_ownership_sig);
     CHECK_AND_ASSERT_MES(ok, false, "generate_schnorr_sig (wrong ownership owner) failed");
     currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request wrong_ownership_req = so_req;
     currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response wrong_ownership_resp = {};
-    wrong_ownership_req.opt_ownership_custom_schnorr_signature = wrong_ownership_sig;
+    wrong_ownership_req.multisig = { make_gw_multisig_entry(0, wrong_ownership_sig) };
     const size_t pool_size_before_wrong_ownership = c.get_pool_transactions_count();
     ok = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_submit_owner_change", wrong_ownership_req, wrong_ownership_resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_submit_owner_change (wrong ownership signature) RPC call failed");
@@ -4012,7 +4014,7 @@ bool wallet_rpc_gateway_owner_change_altchain::c1(currency::core& c, size_t ev_i
 
     currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request extra_ownership_req = so_req;
     currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response extra_ownership_resp = {};
-    extra_ownership_req.opt_ownership_ecdsa_signature = crypto::eth_signature{};
+    extra_ownership_req.multisig[0].opt_ecdsa_signature = crypto::eth_signature{};
     const size_t pool_size_before_extra_ownership = c.get_pool_transactions_count();
     ok = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_submit_owner_change", extra_ownership_req, extra_ownership_resp);
     CHECK_AND_ASSERT_MES(ok, false, "gateway_submit_owner_change (extra ownership signature) RPC call failed");
@@ -4208,11 +4210,13 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
   //
   // register operation
   //
+  currency::gateway_address_descriptor_base owner_descriptor{};
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_single_owner(owner_descriptor, owner_pub));
   auto build_register_tx = [&](const std::string& meta_info, bool add_etc) -> currency::transaction
   {
     currency::gateway_address_descriptor_operation_register op_reg{};
     op_reg.view_pub_key = gw_view_pub;
-    op_reg.descriptor.owner_key = owner_pub;
+    op_reg.descriptor = owner_descriptor;
     op_reg.descriptor.meta_info = meta_info;
     if (add_etc)
       op_reg.descriptor.etc.push_back(currency::dummy{});
@@ -4283,15 +4287,18 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
       return true;
     };
 
-    CHECK_AND_ASSERT_TRUE(check_rejection("Expected exactly one owner key (ecdsa, eddsa, or custom schnorr)"));
-    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = crypto::public_key{};
-    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
-    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key.reset();
-    oc_req.new_descriptor_info.opt_owner_eddsa_pub_key = crypto::eddsa_public_key{};
-    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
-    oc_req.new_descriptor_info.opt_owner_eddsa_pub_key.reset();
-    oc_req.new_descriptor_info.opt_owner_ecdsa_pub_key = crypto::eth_public_key{};
-    CHECK_AND_ASSERT_TRUE(check_rejection("Invalid gateway owner public key"));
+    oc_req.new_descriptor_info.owner_pub_keys.emplace_back();
+    CHECK_AND_ASSERT_TRUE(check_rejection("Expected exactly one owner key (ECDSA, EdDSA, SLH-DSA or custom Schnorr) for each owner_pub_keys element"));
+
+    auto check_invalid_owner_key = [&](const auto& owner_pk) -> bool
+    {
+      CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(oc_req.new_descriptor_info, owner_pk));
+      return check_rejection("gateway operation descriptor is out of limits (perhaps, multisig pubkeys count)");
+    };
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(crypto::public_key{}));
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(crypto::eddsa_public_key{}));
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(crypto::eth_public_key{}));
+    CHECK_AND_ASSERT_TRUE(check_invalid_owner_key(crypto::slh_dsa_public_key{}));
   }
 
   // gateway_create_owner_change must reject an oversized descriptor before constructing a transaction
@@ -4299,7 +4306,7 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req = {};
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response oc_resp = {};
     oc_req.address_id = gw_view_pub;
-    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = new_owner_pub;
+    CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(oc_req.new_descriptor_info, new_owner_pub));
     oc_req.new_descriptor_info.meta_info = std::string(GW_META_MAX + 1, 'x');
     oc_req.fee = TESTS_DEFAULT_FEE;
     r = invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_create_owner_change", oc_req, oc_resp);
@@ -4313,7 +4320,7 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req = {};
     currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response oc_resp = {};
     oc_req.address_id = gw_view_pub;
-    oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = new_owner_pub;
+    CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(oc_req.new_descriptor_info, new_owner_pub));
     oc_req.new_descriptor_info.meta_info = meta_info;
     oc_req.fee = TESTS_DEFAULT_FEE;
     bool ok = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_create_owner_change", oc_req, oc_resp);
@@ -4341,31 +4348,22 @@ bool wallet_rpc_gateway_limits::c1(currency::core& c, size_t ev_index, const std
       CHECK_AND_ASSERT_MES(patched, false, "gateway_address_descriptor_operation not found in tx extra");
     }
 
-    // re-derive the signing hashes over the (possibly patched) tx and sign with the current owner key, mirroring
+    // re-derive the owner change hash over the (possibly patched) tx and sign its gw input with the current owner key, mirroring
     // on_gateway_create_owner_change / on_gateway_submit_owner_change
-    crypto::hash tx_id = currency::get_transaction_hash(out_tx);
-    crypto::hash prefix_hash_for_input = currency::prepare_prefix_hash_for_sign(out_tx, 0, tx_id);
-    crypto::hash hash_to_sign_transfer  = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, prefix_hash_for_input);
-    crypto::hash hash_to_sign_ownership = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_id);
-
-    crypto::generic_schnorr_sig_s transfer_sig{};
-    ok = crypto::generate_schnorr_sig(hash_to_sign_transfer, owner_sec, transfer_sig);
-    CHECK_AND_ASSERT_MES(ok, false, "generate_schnorr_sig (transfer) failed");
+    crypto::hash hash_to_sign{};
+    CHECK_AND_ASSERT_TRUE(get_gw_input_hash_to_sign(out_tx, 0, currency::get_transaction_hash(out_tx), hash_to_sign));
     crypto::generic_schnorr_sig_s ownership_sig{};
-    ok = crypto::generate_schnorr_sig(hash_to_sign_ownership, owner_sec, ownership_sig);
+    ok = crypto::generate_schnorr_sig(hash_to_sign, owner_sec, ownership_sig);
     CHECK_AND_ASSERT_MES(ok, false, "generate_schnorr_sig (ownership) failed");
-
-    // attach the gateway input signature (fee) and the ownership proof
+    currency::gateway_owner_multisig_item ownership_msi{};
+    ownership_msi.sig = ownership_sig;
     for (auto& sig : out_tx.signatures)
     {
       CHECK_AND_ASSERT_MES(sig.type() == typeid(currency::gateway_sig), false, "unexpected signature type in update tx");
-      boost::get<currency::gateway_sig>(sig).s = currency::gateway_signature_v(transfer_sig);
+      boost::get<currency::gateway_sig>(sig).multisig = { ownership_msi };
     }
-    currency::gateway_address_ownership_proof gaoop{};
-    gaoop.sign = ownership_sig;
-    out_tx.proofs.push_back(gaoop);
 
-    // the tx has been changed after the daemon sealed it (extra, signatures, proofs), so it is sealed again (HF8+, does nothing for earlier txs)
+    // the tx has been changed after the daemon sealed it (extra, signatures), so it is sealed again (HF8+, does nothing for earlier txs)
     ok = currency::generate_transacion_proofs_witness(out_tx, oc_resp.tx_secret_key);
     CHECK_AND_ASSERT_MES(ok, false, "generate_transacion_proofs_witness failed");
     return true;
@@ -4473,7 +4471,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req{};
   tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp{};
   gw_reg_req.view_pub_key = gw_view_pub;
-  gw_reg_req.descriptor_info.opt_owner_custom_schnorr_pub_key = old_owner_pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(gw_reg_req.descriptor_info, old_owner_pub));
   gw_reg_req.descriptor_info.meta_info = "decrypt_op_test";
   r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
   CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
@@ -4572,7 +4570,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
   crypto::generic_schnorr_sig_s ct_sig{};
   r = crypto::generate_schnorr_sig(ct_resp.tx_hash_to_sign, old_owner_sec, ct_sig);
   CHECK_AND_ASSERT_MES(r, false, "generate_schnorr_sig (transfer) failed");
-  st_req.opt_custom_schnorr_signature = ct_sig;
+  st_req.multisig = { make_gw_multisig_entry(0, ct_sig) };
   st_req.tx_blob = ct_resp.tx_blob;
   st_req.tx_id   = ct_resp.tx_id;
   st_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -4598,7 +4596,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
   currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req{};
   currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response oc_resp{};
   oc_req.address_id = gw_view_pub;
-  oc_req.new_descriptor_info.opt_owner_custom_schnorr_pub_key = new_owner_pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(oc_req.new_descriptor_info, new_owner_pub));
   oc_req.fee = TESTS_DEFAULT_FEE;
   r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_create_owner_change", oc_req, oc_resp);
   CHECK_AND_ASSERT_MES(r, false, "gateway_create_owner_change failed");
@@ -4614,8 +4612,7 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
     CHECK_AND_ASSERT_FALSE(dr.asset_update.has_value());
     CHECK_AND_ASSERT_TRUE(dr.gw_update->gw_updated_descriptor.has_value());
     const auto& gd = dr.gw_update->gw_updated_descriptor.value();
-    CHECK_AND_ASSERT_TRUE(gd.opt_owner_custom_schnorr_pub_key.has_value());
-    CHECK_AND_ASSERT_EQ(gd.opt_owner_custom_schnorr_pub_key.value(), new_owner_pub);
+    CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(gd, oc_req.new_descriptor_info));
     CHECK_AND_ASSERT_TRUE(gd.opt_gateway_address.has_value());
     CHECK_AND_ASSERT_EQ(gd.opt_gateway_address.value(), gw_reg_resp.address);
 
@@ -4628,13 +4625,10 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
 
   currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request so_req{};
   currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response so_resp{};
-  crypto::generic_schnorr_sig_s oc_transfer_sig{}, oc_ownership_sig{};
-  r = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_transfer, old_owner_sec, oc_transfer_sig);
-  CHECK_AND_ASSERT_MES(r, false, "generate_schnorr_sig (oc transfer) failed");
-  r = crypto::generate_schnorr_sig(oc_resp.hash_to_sign_ownership, old_owner_sec, oc_ownership_sig);
+  crypto::generic_schnorr_sig_s oc_ownership_sig{};
+  r = crypto::generate_schnorr_sig(oc_resp.hash_to_sign, old_owner_sec, oc_ownership_sig);
   CHECK_AND_ASSERT_MES(r, false, "generate_schnorr_sig (oc ownership) failed");
-  so_req.opt_transfer_custom_schnorr_signature  = oc_transfer_sig;
-  so_req.opt_ownership_custom_schnorr_signature = oc_ownership_sig;
+  so_req.multisig = { make_gw_multisig_entry(0, oc_ownership_sig) };
   so_req.tx_blob = oc_resp.tx_blob;
   so_req.tx_id   = oc_resp.tx_id;
   so_req.tx_secret_key = oc_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
@@ -4647,9 +4641,194 @@ bool wallet_rpc_gateway_decrypt_op::c1(currency::core& c, size_t ev_index, const
 
   currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::response final_info{};
   CHECK_AND_ASSERT_TRUE(gw_get_address_info(final_info));
-  CHECK_AND_ASSERT_TRUE(final_info.descriptor_info.opt_owner_custom_schnorr_pub_key.has_value());
-  CHECK_AND_ASSERT_EQ(final_info.descriptor_info.opt_owner_custom_schnorr_pub_key.value(), new_owner_pub);
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(final_info.descriptor_info, oc_req.new_descriptor_info));
   CHECK_AND_ASSERT_EQ(gw_get_balance(native_coin_asset_id), MK_TEST_COINS(20) - MK_TEST_COINS(1) - 2 * TESTS_DEFAULT_FEE);
+
+  return true;
+}
+
+//------------------------------------------------------------------------------
+
+wallet_rpc_gateway_multisig::wallet_rpc_gateway_multisig()
+{
+  REGISTER_CALLBACK_METHOD(wallet_rpc_gateway_multisig, c1);
+}
+
+bool wallet_rpc_gateway_multisig::generate(std::vector<test_event_entry>& events) const
+{
+  uint64_t ts = test_core_time::get_time();
+  m_accounts.resize(TOTAL_ACCS_COUNT);
+  account_base& miner_acc = m_accounts[MINER_ACC_IDX]; miner_acc.generate(); miner_acc.set_createtime(ts);
+  account_base& bob_acc   = m_accounts[BOB_ACC_IDX];   bob_acc.generate();   bob_acc.set_createtime(ts);
+
+  MAKE_GENESIS_BLOCK(events, blk_0, miner_acc, ts);
+  DO_CALLBACK(events, "configure_core");
+  REWIND_BLOCKS_N(events, blk_0r, blk_0, miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 1);
+  DO_CALLBACK(events, "c1");
+  return true;
+}
+
+bool wallet_rpc_gateway_multisig::c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
+{
+  // Test idea: a 2-of-3 gw address (owner keys: #0 Schnorr, #1 ETH, #2 SLH-DSA) registered via the wallet RPC is spent and re-owned via the daemon RPC
+  // step | call                          | multisig                                    | expected
+  // -----+-------------------------------+---------------------------------------------+----------------------------
+  // 1    | gateway_sign_transfer         | #0                                          | BAD_ARG
+  // 2    | gateway_sign_transfer         | #2, #0                                      | BAD_ARG
+  // 3    | gateway_sign_transfer         | #0, #2 (the SLH-DSA signature in base64)    | OK, the tx is confirmed
+  // 4    | gateway_submit_owner_change   | #1, #2                                      | OK, the new owners are set
+  bool r = false;
+  currency::t_currency_protocol_handler<currency::core> cprotocol(c, NULL);
+  nodetool::node_server<currency::t_currency_protocol_handler<currency::core> > dummy_p2p(cprotocol);
+  bc_services::bc_offers_service dummy_bc(nullptr);
+  currency::core_rpc_server core_rpc_wrapper(c, dummy_p2p, dummy_bc);
+  core_rpc_wrapper.set_ignore_connectivity_status(true);
+  core_rpc_wrapper.set_enabled_admin_api(true);
+
+  std::shared_ptr<tools::wallet2> miner_wlt = init_playtime_test_wallet(events, c, MINER_ACC_IDX);
+  std::shared_ptr<tools::wallet2> bob_wlt = init_playtime_test_wallet(events, c, BOB_ACC_IDX);
+  tools::wallet_rpc_server miner_wlt_rpc(miner_wlt);
+  const account_public_address& miner_addr = m_accounts[MINER_ACC_IDX].get_public_address();
+
+  crypto::public_key gw_view_pub{};
+  crypto::secret_key gw_view_sec{};
+  crypto::generate_keys(gw_view_pub, gw_view_sec);
+  crypto::public_key owner_0_pub{};
+  crypto::secret_key owner_0_sec{};
+  crypto::generate_keys(owner_0_pub, owner_0_sec);
+  crypto::eth_secret_key owner_1_sec{};
+  crypto::eth_public_key owner_1_pub{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_eth_key_pair(owner_1_sec, owner_1_pub));
+  crypto::slh_dsa_secret_key owner_2_sec{};
+  crypto::slh_dsa_public_key owner_2_pub{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_slh_dsa_keypair(owner_2_sec, owner_2_pub));
+
+  auto gw_get_address_info = [&](currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::response& resp, const std::string& gw_address) -> bool {
+    currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::request req{};
+    req.gateway_address = gw_address;
+    resp = {};
+    return invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_get_address_info", req, resp);
+  };
+  auto gw_get_native_balance = [](const currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::response& resp) -> uint64_t {
+    for(const auto& el : resp.balances)
+      if (el.asset_id == native_coin_asset_id)
+        return el.amount;
+    return 0;
+  };
+
+  // register and fund the gw address
+  miner_wlt->refresh();
+  tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::request gw_reg_req{};
+  tools::wallet_public::COMMAND_GATEWAY_REGISTER_ADDRESS::response gw_reg_resp{};
+  gw_reg_req.view_pub_key = gw_view_pub;
+  gw_reg_req.descriptor_info.owner_pub_keys = { make_gw_owner_pubkey_entry(owner_0_pub), make_gw_owner_pubkey_entry(owner_1_pub), make_gw_owner_pubkey_entry(owner_2_pub) };
+  gw_reg_req.descriptor_info.minimum_sigs = 2;
+  gw_reg_req.descriptor_info.meta_info = "2-of-3";
+  r = invoke_text_json_for_rpc_and_check_status(miner_wlt_rpc, "register_gateway_address", gw_reg_req, gw_reg_resp);
+  CHECK_AND_ASSERT_MES(r, false, "register_gateway_address failed");
+  CHECK_AND_ASSERT_TRUE(mine_next_pow_blocks_in_playtime(miner_addr, c, 3));
+
+  currency::COMMAND_RPC_GATEWAY_GET_ADDRESS_INFO::response gw_info{};
+  CHECK_AND_ASSERT_TRUE(gw_get_address_info(gw_info, gw_reg_resp.address));
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(gw_info.descriptor_info, gw_reg_req.descriptor_info));
+
+  miner_wlt->refresh();
+  tools::wallet_public::COMMAND_RPC_TRANSFER::request fund_req{};
+  tools::wallet_public::COMMAND_RPC_TRANSFER::response fund_resp{};
+  fund_req.destinations.emplace_back(currency::transfer_destination{ MK_TEST_COINS(10), gw_reg_resp.address });
+  fund_req.fee = TESTS_DEFAULT_FEE;
+  r = invoke_text_json_for_rpc(miner_wlt_rpc, "transfer", fund_req, fund_resp);
+  CHECK_AND_ASSERT_MES(r, false, "funding transfer to the gw address failed");
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+  CHECK_AND_ASSERT_TRUE(mine_next_pow_blocks_in_playtime(miner_addr, c, CURRENCY_MINED_MONEY_UNLOCK_WINDOW));
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+  CHECK_AND_ASSERT_TRUE(gw_get_address_info(gw_info, gw_reg_resp.address));
+  CHECK_AND_ASSERT_EQ(gw_get_native_balance(gw_info), MK_TEST_COINS(10));
+
+  // transfer: 1 to the miner, 1 to Bob
+  currency::COMMAND_RPC_GATEWAY_CREATE_TRANSFER::request ct_req{};
+  currency::COMMAND_RPC_GATEWAY_CREATE_TRANSFER::response ct_resp{};
+  ct_req.origin_gateway_id = gw_view_pub;
+  ct_req.destinations.push_back({ MK_TEST_COINS(1), miner_wlt->get_account().get_public_address_str() });
+  ct_req.destinations.push_back({ MK_TEST_COINS(1), bob_wlt->get_account().get_public_address_str() });
+  ct_req.fee = TESTS_DEFAULT_FEE;
+  ct_req.gateway_view_secret_key = gw_view_sec;
+  r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_create_transfer", ct_req, ct_resp);
+  CHECK_AND_ASSERT_MES(r, false, "gateway_create_transfer failed");
+
+  crypto::generic_schnorr_sig_s sig_0{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_schnorr_sig(ct_resp.tx_hash_to_sign, owner_0_sec, sig_0));
+  crypto::slh_dsa_signature sig_2{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_slh_dsa_signature(ct_resp.tx_hash_to_sign, owner_2_sec, sig_2));
+
+  currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request st_req{};
+  st_req.tx_blob = ct_resp.tx_blob;
+  st_req.tx_id = ct_resp.tx_id;
+  st_req.tx_secret_key = ct_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
+
+  auto sign_transfer_expect_bad_arg = [&](const std::vector<gateway_multisig_entry>& multisig, const char* step) -> bool {
+    currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::request req = st_req;
+    currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response resp{};
+    req.multisig = multisig;
+    CHECK_AND_ASSERT_MES(invoke_text_json_for_rpc(core_rpc_wrapper, "gateway_sign_transfer", req, resp), false, "gateway_sign_transfer RPC call failed, step " << step);
+    CHECK_AND_ASSERT_MES(resp.status == API_RETURN_CODE_BAD_ARG, false, "step " << step << ": unexpected status " << resp.status);
+    CHECK_AND_ASSERT_MES(resp.signed_tx_blob.empty(), false, "step " << step << ": a signed tx was returned");
+    return true;
+  };
+
+  // 1, 2
+  CHECK_AND_ASSERT_TRUE(sign_transfer_expect_bad_arg({ make_gw_multisig_entry(0, sig_0) }, "1"));
+  CHECK_AND_ASSERT_TRUE(sign_transfer_expect_bad_arg({ make_gw_multisig_entry(2, sig_2), make_gw_multisig_entry(0, sig_0) }, "2"));
+
+  // 3
+  currency::COMMAND_RPC_GATEWAY_SIGN_TRANSFER::response st_resp{};
+  st_req.multisig = { make_gw_multisig_entry(0, sig_0), make_gw_multisig_entry(2, sig_2) };
+  r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_sign_transfer", st_req, st_resp);
+  CHECK_AND_ASSERT_MES(r, false, "gateway_sign_transfer failed");
+
+  currency::COMMAND_RPC_SEND_RAW_TX::request send_req{};
+  currency::COMMAND_RPC_SEND_RAW_TX::response send_resp{};
+  send_req.tx_as_hex = epee::string_tools::buff_to_hex_nodelimer(st_resp.signed_tx_blob);
+  r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "sendrawtransaction", send_req, send_resp);
+  CHECK_AND_ASSERT_MES(r, false, "sendrawtransaction failed");
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+  CHECK_AND_ASSERT_TRUE(mine_next_pow_blocks_in_playtime(miner_addr, c, 1));
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+  CHECK_AND_ASSERT_TRUE(gw_get_address_info(gw_info, gw_reg_resp.address));
+  CHECK_AND_ASSERT_EQ(gw_get_native_balance(gw_info), MK_TEST_COINS(10) - MK_TEST_COINS(2) - TESTS_DEFAULT_FEE);
+
+  // 4: the new owner set is a single Schnorr key plus an SLH-DSA key
+  crypto::public_key new_owner_pub{};
+  crypto::secret_key new_owner_sec{};
+  crypto::generate_keys(new_owner_pub, new_owner_sec);
+  currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::request oc_req{};
+  currency::COMMAND_RPC_GATEWAY_CREATE_OWNER_CHANGE::response oc_resp{};
+  oc_req.address_id = gw_view_pub;
+  CHECK_AND_ASSERT_TRUE(set_gw_descriptor_info_single_owner(oc_req.new_descriptor_info, new_owner_pub));
+  oc_req.fee = TESTS_DEFAULT_FEE;
+  r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_create_owner_change", oc_req, oc_resp);
+  CHECK_AND_ASSERT_MES(r, false, "gateway_create_owner_change failed");
+
+  crypto::eth_signature oc_sig_1{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_eth_signature(oc_resp.hash_to_sign, owner_1_sec, oc_sig_1));
+  crypto::slh_dsa_signature oc_sig_2{};
+  CHECK_AND_ASSERT_TRUE(crypto::generate_slh_dsa_signature(oc_resp.hash_to_sign, owner_2_sec, oc_sig_2));
+
+  currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::request so_req{};
+  currency::COMMAND_RPC_GATEWAY_SUBMIT_OWNER_CHANGE::response so_resp{};
+  so_req.multisig = { make_gw_multisig_entry(1, oc_sig_1), make_gw_multisig_entry(2, oc_sig_2) };
+  so_req.tx_blob = oc_resp.tx_blob;
+  so_req.tx_id = oc_resp.tx_id;
+  so_req.tx_secret_key = oc_resp.tx_secret_key; // the daemon seals the tx again after it puts the signature in (HF8+)
+  r = invoke_text_json_for_rpc_and_check_status(core_rpc_wrapper, "gateway_submit_owner_change", so_req, so_resp);
+  CHECK_AND_ASSERT_MES(r, false, "gateway_submit_owner_change failed");
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 1);
+  CHECK_AND_ASSERT_TRUE(mine_next_pow_blocks_in_playtime(miner_addr, c, 1));
+  CHECK_AND_ASSERT_EQ(c.get_pool_transactions_count(), 0);
+
+  CHECK_AND_ASSERT_TRUE(gw_get_address_info(gw_info, gw_reg_resp.address));
+  CHECK_AND_ASSERT_TRUE(is_gw_descriptor_info_owners_equal(gw_info.descriptor_info, oc_req.new_descriptor_info));
+  CHECK_AND_ASSERT_EQ(gw_get_native_balance(gw_info), MK_TEST_COINS(10) - MK_TEST_COINS(2) - 2 * TESTS_DEFAULT_FEE);
 
   return true;
 }
@@ -5846,6 +6025,8 @@ bool wallet_rpc_sweep_below::c1(currency::core& c, size_t ev_index, const std::v
   return true;
 }
 
+//------------------------------------------------------------------------------
+
 // WO native sweep + store/reload between each cold-signing step
 wallet_rpc_sweep_below_wo_native::wallet_rpc_sweep_below_wo_native()
 {
@@ -5984,6 +6165,8 @@ bool wallet_rpc_sweep_below_wo_native::c1(currency::core& c, size_t ev_index, co
   return true;
 }
 
+//------------------------------------------------------------------------------
+
 // WO sweep_below reserves UTXOs; clear_utxo_cold_sig_reservation releases them
 wallet_rpc_sweep_below_wo_reservation::wallet_rpc_sweep_below_wo_reservation()
 {
@@ -6096,6 +6279,8 @@ bool wallet_rpc_sweep_below_wo_reservation::c1(currency::core& c, size_t ev_inde
   return true;
 }
 
+//------------------------------------------------------------------------------
+
 // repeated sweep_below on the same UTXO set must fail (full-keys path)
 wallet_rpc_sweep_below_double_sweep::wallet_rpc_sweep_below_double_sweep()
 {
@@ -6183,6 +6368,8 @@ bool wallet_rpc_sweep_below_double_sweep::c1(currency::core& c, size_t ev_index,
 
   return true;
 }
+
+//------------------------------------------------------------------------------
 
 // WO sweep_below(A) when WO holds two distinct custom assets - B must stay intact
 wallet_rpc_sweep_below_wo_multi_asset::wallet_rpc_sweep_below_wo_multi_asset()
@@ -6341,6 +6528,7 @@ bool wallet_rpc_sweep_below_wo_multi_asset::c1(currency::core& c, size_t ev_inde
 
   return true;
 }
+
 //------------------------------------------------------------------------------
 
 wallet_rpc_get_outputs_and_utxo_stats::wallet_rpc_get_outputs_and_utxo_stats()
@@ -6730,6 +6918,7 @@ bool wallet_rpc_get_outputs_and_utxo_stats::c1(currency::core& c, size_t ev_inde
 
   return true;
 }
+
 //------------------------------------------------------------------------------
 
 wallet_rpc_sign_message_with_alias::wallet_rpc_sign_message_with_alias()

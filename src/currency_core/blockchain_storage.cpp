@@ -5700,7 +5700,7 @@ bool blockchain_storage::put_gw_address_operation_update(const transaction& tx, 
 {
   auto upd_entry_ptr = m_db_gateway_addresses.find(gao.address_id);
   CHECK_AND_ASSERT_MES(upd_entry_ptr, false, "gateway_address_descriptor_operation_update for tx " << tx_id << " trying to update address " << gao.address_id << " which is not exist");
-  bool r = validate_gw_address_ownership(tx, tx_id, gao, *upd_entry_ptr, height);
+  bool r = validate_gw_address_ownership(tx, tx_id, gao, *upd_entry_ptr);
   CHECK_AND_ASSERT_MES(r, false, "Ownership validation failed for gateway address " << gao.address_id << " in tx " << tx_id);
   
   gateway_address_data local_gad = *upd_entry_ptr;
@@ -5710,36 +5710,32 @@ bool blockchain_storage::put_gw_address_operation_update(const transaction& tx, 
   return true;
 }
 //------------------------------------------------------------------
-bool blockchain_storage::validate_gw_address_ownership(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation_update& gao, const gateway_address_data& gad, const uint64_t height)
+bool blockchain_storage::validate_gw_address_ownership(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation_update& gao)
 {
-  gateway_address_ownership_proof gaoop{};
-  bool r = get_type_in_variant_container(tx.proofs, gaoop);
-  CHECK_AND_ASSERT_MES(r, false, "Ownership validation failed: gateway_address_ownership_proof is missing for gw address " << gao.address_id << " in tx " << tx_id);
-  CHECK_AND_ASSERT_MES(gad.info_history.size(), false, "Ownership validation failed: gateway_address_info_history is empty for gw address " << gao.address_id << " in tx " << tx_id);
+  CRITICAL_REGION_LOCAL(m_read_lock); // this function is a public wrapper, hence the lock
 
+  auto upd_entry_ptr = m_db_gateway_addresses.find(gao.address_id);
+  CHECK_AND_ASSERT_MES(upd_entry_ptr, false, "gateway_address_descriptor_operation_update for tx " << tx_id << " trying to update address " << gao.address_id << " which is not exist");
+  bool r = validate_gw_address_ownership(tx, tx_id, gao, *upd_entry_ptr);
+  CHECK_AND_ASSERT_MES(r, false, "Ownership validation failed for gateway address " << gao.address_id << " in tx " << tx_id);
+  return true;
+}
+//------------------------------------------------------------------
+bool blockchain_storage::validate_gw_address_ownership(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation_update& gao, const gateway_address_data& gad)
+{
+  CHECK_AND_ASSERT_MES(tx.vin.size() >= 1 && tx.vin[0].type() == typeid(txin_gateway), false, "gw update operation must spend a gateway address");
+  CHECK_AND_ASSERT_MES(boost::get<txin_gateway>(tx.vin[0]).gateway_addr == gao.address_id, false, "gw update operation must spend a gateway address it updates");
+
+  // TODO: consider removing the following multisig validation, because signatures are verified in check_tx_input()
+  CHECK_AND_ASSERT_MES(gad.info_history.size(), false, "Ownership validation failed: gateway_address_info_history is empty for gw address " << gao.address_id << " in tx " << tx_id);
   const gateway_address_descriptor_base address_desciptor = gad.info_history.back();
   const crypto::hash hash_to_verify_ownership = crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_id);
+  CHECK_AND_ASSERT_MES(tx.signatures.size() >= 1 && tx.signatures[0].type() == typeid(gateway_sig), false, "gw update operation must spend a gateway address (wrong sig 0)");
+  const std::vector<gateway_owner_multisig_item>& sig_0_multisig = boost::get<gateway_sig>(tx.signatures[0]).multisig;
+  bool r = verify_gateway_multisig(hash_to_verify_ownership, address_desciptor, sig_0_multisig);
+  CHECK_AND_ASSERT_MES(r, false, "Ownership validation failed: signature verification failed for gw address " << gao.address_id << " in tx " << tx_id);
 
-  VARIANT_SWITCH_BEGIN(address_desciptor.owner_key)
-  VARIANT_CASE_CONST(crypto::public_key, o)
-  {
-    CHECK_AND_ASSERT_MES(gaoop.sign.type() == typeid(crypto::generic_schnorr_sig_s), false, "Ownership validation failed: invalid signature type for gw address " << gao.address_id << ", expected: generic_schnorr_sig_s, tx: " << tx_id);
-    r = crypto::verify_schnorr_sig(hash_to_verify_ownership, o, boost::get<crypto::generic_schnorr_sig_s>(gaoop.sign));
-  }
-  VARIANT_CASE_CONST(crypto::eth_public_key, u)
-  {
-    CHECK_AND_ASSERT_MES(gaoop.sign.type() == typeid(crypto::eth_signature), false, "Ownership validation failed: invalid signature type for gw address " << gao.address_id << ", expected: eth_signature, tx: " << tx_id);
-    r = crypto::verify_eth_signature(hash_to_verify_ownership, u, boost::get<crypto::eth_signature>(gaoop.sign));
-  }
-  VARIANT_CASE_CONST(crypto::eddsa_public_key, u)
-  {
-    CHECK_AND_ASSERT_MES(gaoop.sign.type() == typeid(crypto::eddsa_signature), false, "Ownership validation failed: invalid signature type for gw address " << gao.address_id << ", expected: eddsa_signature, tx: " << tx_id);
-    r = crypto::verify_eddsa_signature(hash_to_verify_ownership, u, boost::get<crypto::eddsa_signature>(gaoop.sign));
-  }
-  VARIANT_SWITCH_END();
-
-  CHECK_AND_ASSERT_MES(r, false, "Ownership validation failed: signature verification failed for gw address " << gao.address_id << " in tx " << tx_id << ", owner key type: " << address_desciptor.owner_key.type().name());
-  return r;
+  return true;
 }
 //------------------------------------------------------------------
 bool blockchain_storage::put_gw_address_operation(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation& gao, const uint64_t height)
@@ -7236,49 +7232,51 @@ bool blockchain_storage::check_tx_input(const transaction& tx, size_t in_index, 
 
   // calculate corresponding tx prefix hash
   crypto::hash tx_hash_for_signature = prepare_prefix_hash_for_sign(tx, in_index, tx_prefix_hash);
-  CHECK_AND_ASSERT_MES(tx_hash_for_signature != null_hash, false, "prepare_prefix_hash_for_sign failed");
-
-  CHECK_AND_ASSERT_MES(in_index < tx.signatures.size(), false, "tx.signatures.size (" << tx.signatures.size() << ") is less than or equal to in_index (" << in_index << ")");
-  CHECK_AND_ASSERT_MES(tx.signatures[in_index].type() == typeid(gateway_sig), false, "Gateway input validation failed: tx.signatures[in_index].type() != typeid(gateway_sig)");
-
-  const gateway_sig& sig = boost::get<gateway_sig>(tx.signatures[in_index]);
+  CHECK_AND_ASSERT_MES(tx_hash_for_signature != null_hash, false, "check_tx_input(gw): prepare_prefix_hash_for_sign failed");
 
   auto gw_entry_ptr = m_db_gateway_addresses.find(gw_in.gateway_addr);
+  CHECK_AND_ASSERT_MES(gw_entry_ptr, false, "check_tx_input(gw): gateway address " << gw_in.gateway_addr << " not found in db"); 
+  CHECK_AND_ASSERT_MES(gw_entry_ptr->info_history.size(), false, "check_tx_input(gw): gateway address " << gw_in.gateway_addr << " has no info history");
 
-  CHECK_AND_ASSERT_MES(gw_entry_ptr, false, "Gateway input validation failed: gateway address " << gw_in.gateway_addr << " not found in db"); 
-
-  CHECK_AND_ASSERT_MES(gw_entry_ptr->info_history.size(), false, "Gateway input validation failed: gateway address " << gw_in.gateway_addr << " has no info history");
-
-  const gateway_owner_key_v& gw_owner_key = gw_entry_ptr->info_history.back().owner_key;
-  const crypto::hash hash_to_verify_gw_input = crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_signature);
-  VARIANT_SWITCH_BEGIN(gw_owner_key);
-    VARIANT_CASE_CONST(crypto::public_key, pkey)
+  size_t sig_index = in_index;
+  CHECK_AND_ASSERT_MES(sig_index < tx.signatures.size(), false, "check_tx_input(gw): tx.signatures.size (" << tx.signatures.size() << ") is less than or equal to in_index (" << in_index << ")");
+  CHECK_AND_ASSERT_MES(tx.signatures[sig_index].type() == typeid(gateway_sig), false, "check_tx_input(gw): tx.signatures[sig_index].type() != typeid(gateway_sig)");
+  const gateway_sig* p_sig = &boost::get<gateway_sig>(tx.signatures[sig_index]);
+  if (!p_sig || p_sig->multisig.empty())
+  {
+    // look up for previous non-empty gateway signature, but only if this non-mode-separate tx
+    CHECK_AND_ASSERT_MES((get_tx_flags(tx) & TX_FLAG_SIGNATURE_MODE_SEPARATE) == 0, false, "check_tx_input(gw): multisig lookup cannot be used in mode separate tx");
+    for(; sig_index != SIZE_MAX; --sig_index)
     {
-      CHECK_AND_ASSERT_MES(sig.s.type() == typeid(crypto::generic_schnorr_sig_s), false, "Unexpected signature type ("<< sig.s.type().name() <<
-        ") for gw_in.gateway_addr " << gw_in.gateway_addr << ", expected: generic_schnorr_sig_s, tx: " << tx_prefix_hash);
-      const crypto::generic_schnorr_sig_s& signature = boost::get<crypto::generic_schnorr_sig_s>(sig.s);
-      bool r = crypto::verify_schnorr_sig(hash_to_verify_gw_input, pkey, signature);
-      CHECK_AND_ASSERT_MES(r, false, "verify_schnorr_sig failed");
+      if (tx.signatures[sig_index].type() == typeid(gateway_sig))
+      {
+        p_sig = &boost::get<gateway_sig>(tx.signatures[sig_index]);
+        if (p_sig && !p_sig->multisig.empty())
+          break;
+      }
     }
-    VARIANT_CASE_CONST(crypto::eth_public_key, pkey)
-    {
-      CHECK_AND_ASSERT_MES(sig.s.type() == typeid(crypto::eth_signature), false, "Unexpected signature type (" << sig.s.type().name() <<
-        ") for gw_in.gateway_addr " << gw_in.gateway_addr << ", eth_signature, tx: " << tx_prefix_hash);
-      const crypto::eth_signature& signature = boost::get<crypto::eth_signature>(sig.s);
-      bool r = crypto::verify_eth_signature(hash_to_verify_gw_input, pkey, signature);
-      CHECK_AND_ASSERT_MES(r, false, "verify_eth_signature failed");
-    }
-    VARIANT_CASE_CONST(crypto::eddsa_public_key, pkey)
-    {
-      CHECK_AND_ASSERT_MES(sig.s.type() == typeid(crypto::eddsa_signature), false, "Unexpected signature type (" << sig.s.type().name() <<
-        ") for gw_in.gateway_addr " << gw_in.gateway_addr << ", expected: eddsa_signature, tx: " << tx_prefix_hash);
-      const crypto::eddsa_signature& signature = boost::get<crypto::eddsa_signature>(sig.s);
-      bool r = crypto::verify_eddsa_signature(hash_to_verify_gw_input, pkey, signature);
-      CHECK_AND_ASSERT_MES(r, false, "verify_eddsa_signature failed");
-    }
-    VARIANT_CASE_THROW_ON_OTHER();
-  VARIANT_SWITCH_END();
+    // make sure we eventually found a signature for the same gw address
+    CHECK_AND_ASSERT_MES(sig_index != SIZE_MAX && p_sig && p_sig->multisig.size() > 0, false, "check_tx_input(gw): multisig lookup failed");
+    const txin_v& corresponding_input = tx.vin[sig_index];
+    CHECK_AND_ASSERT_MES(corresponding_input.type() == typeid(txin_gateway), false, "check_tx_input(gw): multisig lookup failed, wrong input type: " << corresponding_input.type().name());
+    const txin_gateway& corresponding_gw_in = boost::get<txin_gateway>(corresponding_input);
+    CHECK_AND_ASSERT_MES(corresponding_gw_in.gateway_addr == gw_in.gateway_addr, false, "check_tx_input(gw): multisig lookup failed, wrong gw address");
+  }
 
+  // TODO: cache multisig verification result to avoid re-checking it for multiple input txs -- sowle
+
+  bool is_gw_update = false;
+  const gateway_address_descriptor_operation* p_gw_op = get_type_in_variant_container<const gateway_address_descriptor_operation>(tx.extra);
+  if (p_gw_op && p_gw_op->operation.type() == typeid(gateway_address_descriptor_operation_update))
+  {
+    CHECK_AND_ASSERT_MES(boost::get<gateway_address_descriptor_operation_update>(p_gw_op->operation).address_id == gw_in.gateway_addr, false, "gw update operation must spend the same gw address");
+    is_gw_update = true;
+  }
+  
+  const crypto::hash hash_to_verify_gw_input = is_gw_update ? crypto::hash_helper_t::h(CRYPTO_HDS_GW_CHANGE_OWNER_SIGNATURE, tx_hash_for_signature) : crypto::hash_helper_t::h(CRYPTO_HDS_GW_INPUT_SIGNATURE, tx_hash_for_signature);
+
+  bool r = verify_gateway_multisig(hash_to_verify_gw_input, gw_entry_ptr->info_history.back(), p_sig->multisig);
+  CHECK_AND_ASSERT_MES(r, false, "check_tx_input(gw): verify_gateway_multisig failed");
 
   if (ctic.all_tx_ins_have_explicit_native_asset_ids && gw_in.asset_id != native_coin_asset_id_1div8)
     ctic.all_tx_ins_have_explicit_native_asset_ids = false;
@@ -7916,7 +7914,7 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
         CHECK_AND_ASSERT_MES(boost::get<txin_gateway>(inv).amount != 0, false, "zero amount gw inputs are not allowed");
         gw_nonces.insert(boost::get<txin_gateway>(inv).nonce);
         found_gw_address_ids.insert(boost::get<txin_gateway>(inv).gateway_addr);
-        tvc.gw_input_addr = boost::get<txin_gateway>(inv).gateway_addr; // if we ever allow multiple GW inluts from different addresses this need to be changed
+        tvc.gw_input_addr = boost::get<txin_gateway>(inv).gateway_addr; // if we ever allow multiple GW inputs from different addresses this needs to be changed
       }
       else
       {
@@ -7951,7 +7949,7 @@ bool blockchain_storage::validate_tx_for_hardfork_specific_terms(const transacti
 
     gateway_address_descriptor_operation gado{};
     if (get_type_in_variant_container<gateway_address_descriptor_operation>(tx.extra, gado))
-      CHECK_AND_ASSERT_MES(validate_gateway_descriptor_operation_limits(gado), false, "transaction has invalid gateway descriptor");
+      CHECK_AND_ASSERT_MES(validate_gateway_descriptor_operation(gado), false, "transaction has invalid gateway descriptor");
 
     if (var_is_hardfork_8_zone)
     {

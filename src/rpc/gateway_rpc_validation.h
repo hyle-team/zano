@@ -15,8 +15,7 @@ namespace currency
 
   namespace gateway_rpc_validation
   {
-    bool verify_owner_signature(const crypto::hash& hash, const gateway_owner_key_v& owner_key, const gateway_owner_signature_v& signature);
-    bool validate_input_signatures(const transaction& tx, const crypto::hash& tx_id, const blockchain_storage& blockchain, gateway_address_id_type& gateway_id, gateway_owner_key_v& owner_key, std::string& error);
+    bool validate_input_signatures(const transaction& tx, const crypto::hash& tx_id, const blockchain_storage& bcs, gateway_address_id_type& gateway_id, std::string& error);
     bool prevalidate_transaction(const transaction& tx, const blobdata& tx_blob, const crypto::hash& tx_id, const blockchain_storage& blockchain, std::string& error);
     bool prevalidate_signed_transaction(const transaction& tx, const blobdata& tx_blob, const crypto::hash& tx_id, const blockchain_storage& blockchain, std::string& error);
   }
