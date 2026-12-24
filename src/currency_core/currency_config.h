@@ -142,12 +142,7 @@
 #define STRARUM_DEFAULT_PORT                            51113
 #define P2P_NETWORK_ID_TESTNET_FLAG                     1
 #define P2P_MAINTAINERS_PUB_KEY                         "aaa2d7aabc8d383fd53a3ae898697b28f236ceade6bafc1eecff413a6a02272a"
-#ifdef BUILD_TESTS
-#  define DIFFICULTY_POS_STARTER                        1
-#else
-static_assert(CURRENCY_FORMATION_VERSION == 103);
-#  define DIFFICULTY_POS_STARTER                        5'000'000'000'000'000'000ULL // remove this branch after CURRENCY_FORMATION_VERSION > 103 in the testnet
-#endif
+#define DIFFICULTY_POS_STARTER                          1
 #define DIFFICULTY_POS_STARTER_TESTNET                  5'000'000'000'000'000'000ULL // mininum possible difficulty after DIFFICULTY_POS_STARTER_TESTNET_HEIGHT
 #define DIFFICULTY_POS_STARTER_TESTNET_HEIGHT           200
 #endif
