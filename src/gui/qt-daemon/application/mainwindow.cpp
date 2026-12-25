@@ -2134,6 +2134,7 @@ QString MainWindow::generate_wallet(const QString& param)
   LOG_API_TIMING();
   //return que_call2<view::open_wallet_request>("generate_wallet", param, [this](const view::open_wallet_request& owd, view::api_response& ar){
   PREPARE_ARG_FROM_JSON(view::open_wallet_request, owd);
+  owd.pass = epee::string_encoding::base64_decode(owd.pass);
   PREPARE_RESPONSE(view::open_wallet_response, ar);
   if (!m_allow_weak_password && !currency::validate_password(owd.pass, WALLET_PASSWORD_MIN_LENGTH, WALLET_PASSWORD_MAX_LENGTH))
   {
@@ -2152,6 +2153,8 @@ QString MainWindow::restore_wallet(const QString& param)
   LOG_API_TIMING();
   //return que_call2<view::restore_wallet_request>("restore_wallet", param, [this](const view::restore_wallet_request& owd, view::api_response& ar){
   PREPARE_ARG_FROM_JSON(view::restore_wallet_request, owd);
+  owd.pass = epee::string_encoding::base64_decode(owd.pass);
+  owd.seed_pass = epee::string_encoding::base64_decode(owd.seed_pass);
   PREPARE_RESPONSE(view::open_wallet_response, ar);
   if (!m_allow_weak_password && !currency::validate_password(owd.pass, WALLET_PASSWORD_MIN_LENGTH, WALLET_PASSWORD_MAX_LENGTH))
   {
@@ -2180,6 +2183,7 @@ QString MainWindow::open_wallet(const QString& param)
 
   //return que_call2<view::open_wallet_request>("open_wallet", param, [this](const view::open_wallet_request& owd, view::api_response& ar){
   PREPARE_ARG_FROM_JSON(view::open_wallet_request, owd);
+  owd.pass = epee::string_encoding::base64_decode(owd.pass);
   PREPARE_RESPONSE(view::open_wallet_response, ar);
   ar.error_code = m_backend.open_wallet(epee::string_encoding::utf8_to_wstring(owd.path), owd.pass, owd.txs_to_return, ar.response_data, owd.exclude_mining_txs);
   return MAKE_RESPONSE(ar);
@@ -2552,6 +2556,7 @@ QString MainWindow::is_valid_restore_wallet_text(const QString& param)
   TRY_ENTRY();
   LOG_API_TIMING();
   PREPARE_ARG_FROM_JSON(view::seed_info_param, rwtp);
+  rwtp.seed_password = epee::string_encoding::base64_decode(rwtp.seed_password);
   return m_backend.is_valid_brain_restore_data(rwtp.seed_phrase, rwtp.seed_password).c_str();
   CATCH_ENTRY2(API_RETURN_CODE_INTERNAL_ERROR);
 }
@@ -2561,6 +2566,7 @@ QString MainWindow::get_seed_phrase_info(const QString& param)
   TRY_ENTRY();
   LOG_API_TIMING();
   PREPARE_ARG_FROM_JSON(view::seed_info_param, rwtp);
+  rwtp.seed_password = epee::string_encoding::base64_decode(rwtp.seed_password);
   PREPARE_RESPONSE(view::seed_phrase_info, ar);
   ar.error_code = m_backend.get_seed_phrase_info(rwtp.seed_phrase, rwtp.seed_password, ar.response_data).c_str();
   LOG_PRINT_CYAN("[get_seed_phrase_info]:" << epee::serialization::store_t_to_json(ar), LOG_LEVEL_0);
