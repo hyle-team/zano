@@ -70,6 +70,9 @@ if(OPENSSL_VERSION VERSION_GREATER_EQUAL 3.6)
   message(FATAL_ERROR "We need specifically OpenSSL 3.5 LTS (3.5.7+), found ${OPENSSL_VERSION}")
 endif()
 
+# use -I instead of -isystem, otherwise Homebrew's OpenSSL headers take priority on Intel macs
+set_target_properties(OpenSSL::Crypto OpenSSL::SSL PROPERTIES SYSTEM OFF)
+
 if(APPLE AND NOT DEFINED CMAKE_OSX_DEPLOYMENT_TARGET)
   set(CMAKE_OSX_DEPLOYMENT_TARGET 10.15)
 endif()
