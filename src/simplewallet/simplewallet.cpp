@@ -16,6 +16,7 @@
 #include "include_base_utils.h"
 #include "common/command_line.h"
 #include "common/util.h"
+#include "net/local_ip.h"
 #include "p2p/net_node.h"
 #include "currency_protocol/currency_protocol_handler.h"
 #include "simplewallet.h"
@@ -3932,6 +3933,7 @@ int main(int argc, char* argv[])
     return custom_seed_builder();
   }
 
+  const bool do_pos_mining = command_line::get_arg(vm, arg_do_pos_mining);
   if (command_line::has_arg(vm, tools::wallet_rpc_server::arg_rpc_bind_port))
   {
     // runs wallet as RPC server
@@ -4107,11 +4109,23 @@ int main(int argc, char* argv[])
 #endif
     }
 
+    if (do_pos_mining && !offline_mode)
+    {
+      net_utils::http::url_content url{};
+      uint32_t ip = 0;
+      // some checks to detect local daemon
+      const bool local_daemon = net_utils::parse_url(daemon_address, url) && (boost::iequals(url.host, "localhost") || (string_tools::get_ip_int32_from_string(ip, url.host) && net_utils::is_ip_loopback(ip)));
+      if (!local_daemon)
+      {
+        LOG_PRINT_YELLOW("WARNING! The remote node can identify your staked output among the decoys." << ENDL << "Use your own local node for staking.", LOG_LEVEL_0);
+      }
+    }
+
     tools::signal_handler::install([&wrpc/*, &wal*/ /* TODO(unassigned): use? */] {
       wrpc.send_stop_signal();
     });
     LOG_PRINT_L0("Starting wallet rpc server");
-    wrpc.run(command_line::get_arg(vm, arg_do_pos_mining), offline_mode, miner_address);
+    wrpc.run(do_pos_mining, offline_mode, miner_address);
     LOG_PRINT_L0("Stopped wallet rpc server");
     try
     {
@@ -4127,7 +4141,7 @@ int main(int argc, char* argv[])
   }
   else // if(command_line::has_arg(vm, tools::wallet_rpc_server::arg_rpc_bind_port))
   {
-    if (command_line::get_arg(vm, arg_do_pos_mining))
+    if (do_pos_mining)
     { 
       // PoS mining can be turned on only in RPC server mode, please provide --rpc-bind-port to make this
       fail_msg_writer() << "PoS mining can only be started in RPC server mode, please use command-line option --rpc-bind-port=<PORT_NUM> along with --do-pos-mining to enable staking";
