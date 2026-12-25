@@ -33,13 +33,20 @@
 //#include <Winsock2.h>
 //#include <Ws2tcpip.h>
 #include <boost/lexical_cast.hpp>
+#include <cstring>
 #include <iostream>
 #include <istream>
+#include <memory>
 #include <ostream>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <boost/asio.hpp>
 #include <boost/asio/ssl.hpp>
+#include <openssl/x509v3.h>
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
 #include <boost/preprocessor/selection/min.hpp>
 #include <boost/lambda/bind.hpp>
 #include <boost/lambda/lambda.hpp>
@@ -128,46 +135,80 @@ namespace epee
     template<bool is_ssl>
     struct socket_backend;
 
+    template<bool is_ssl>
+    struct socket_backend_resetable;
 
     template<>
     struct socket_backend<true>
     {
-      socket_backend(boost::asio::io_service& _io_service): m_ssl_context(boost::asio::ssl::context::sslv23), m_socket(_io_service, m_ssl_context)
-      {
-        // Create a context that uses the default paths for
-        // finding CA certificates.
-        m_ssl_context.set_default_verify_paths();
-        /*m_socket.set_verify_mode(boost::asio::ssl::verify_peer);
-        m_socket.set_verify_callback(
-          boost::bind(&socket_backend::verify_certificate, this, _1, _2));*/
+    private:
+      friend struct socket_backend_resetable<true>;
 
+      struct client_trust
+      {
+        boost::asio::ssl::context context{boost::asio::ssl::context::tls_client};
+        boost::system::error_code load_error;
+
+        explicit client_trust(const std::string& ca_file = {})
+        {
+          context.set_verify_mode(boost::asio::ssl::verify_peer);
+
+          if (!ca_file.empty()) // if user set his own CA - just use it
+          {
+            context.load_verify_file(ca_file, load_error);
+            return;
+          }
+
+          //mozilla sert
+          static const char* const ca_bundle[] = {
+#include "mozilla_ca_bundle.inc"
+          };
+
+          //add mozilla pem
+          for (const char* pem : ca_bundle)
+          {
+            context.add_certificate_authority(boost::asio::buffer(pem, std::strlen(pem)), load_error);
+            if (load_error)
+              return;
+          }
+
+          // bundled roots also work when desktop system roots are unavailable
+#if defined(_WIN32) && OPENSSL_VERSION_NUMBER >= 0x30200000L
+          if (SSL_CTX_load_verify_store(context.native_handle(), "org.openssl.winstore:") != 1)
+            ERR_clear_error();
+#elif defined(__APPLE__) && TARGET_OS_OSX
+          boost::system::error_code ignored_ec;
+          context.load_verify_file("/etc/ssl/cert.pem", ignored_ec);
+#elif defined(__linux__) && !defined(__ANDROID__)
+          for (const char* path : {"/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/cert.pem"})
+          {
+            boost::system::error_code ec;
+            context.load_verify_file(path, ec);
+            if (!ec)
+              break;
+          }
+#endif
+        }
+      };
+
+      static std::shared_ptr<client_trust> shared_client_trust()
+      {
+        static const auto trust = std::make_shared<client_trust>();
+        return trust;
       }
 
-      /*
-      bool verify_certificate(bool preverified,
-        boost::asio::ssl::verify_context& ctx)
-      {
-        std::cout << "verify_certificate (preverified " << preverified << " ) ...\n";
-        // The verify callback can be used to check whether the certificate that is
-        // being presented is valid for the peer. For example, RFC 2818 describes
-        // the steps involved in doing this for HTTPS. Consult the OpenSSL
-        // documentation for more details. Note that the callback is called once
-        // for each certificate in the certificate chain, starting from the root
-        // certificate authority.
+    public:
+      socket_backend(boost::asio::io_service& io_service)
+        : socket_backend(io_service, shared_client_trust())
+      {}
 
-        // In this example we will simply print the certificate's subject name.
-        char subject_name[256];
-        X509* cert = X509_STORE_CTX_get_current_cert(ctx.native_handle());
-        X509_NAME_oneline(X509_get_subject_name(cert), subject_name, 256);
-        std::cout << "Verifying " << subject_name << "\n";
-
-        // dummy verification
-        return true;
-      }*/
+      socket_backend(boost::asio::io_service& io_service, std::shared_ptr<client_trust> trust)
+        : m_trust(std::move(trust)), m_socket(io_service, m_trust->context)
+      {}
 
       void set_domain(const std::string& domain_name)
       {
-        SSL_set_tlsext_host_name(m_socket.native_handle(), domain_name.c_str());
+        m_expected_host = domain_name;
       }
 
       void set_delay_handshake(bool delay)
@@ -179,10 +220,35 @@ namespace epee
 
       void do_handshake()
       {
-        LOG_PRINT_L2("SSL Handshake....");
-        m_socket.handshake(boost::asio::ssl::stream_base::client);
-        LOG_PRINT_L2("SSL Handshake OK");
-        m_tls_io_active = true;
+        try
+        {
+          if (m_trust->load_error)
+            throw boost::system::system_error(m_trust->load_error, "Loading TLS trust roots");
+          if (m_expected_host.empty() || m_expected_host.find('\0') != std::string::npos) //check \0 cuz openssl accept Cstrings
+            throw std::invalid_argument("Invalid TLS peer address");
+
+          SSL* ssl = m_socket.native_handle();
+          SSL_set_hostflags(ssl, X509_CHECK_FLAG_NEVER_CHECK_SUBJECT | X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+          boost::system::error_code address_error;
+          boost::asio::ip::make_address(m_expected_host, address_error);
+          const char* host = m_expected_host.c_str();
+          const bool identity_set = address_error // is domain name connect?
+            ? SSL_set1_host(ssl, host) == 1 && SSL_set_tlsext_host_name(ssl, host) == 1 // check host/CA
+            : X509_VERIFY_PARAM_set1_ip_asc(SSL_get0_param(ssl), host) == 1; // is IP connect
+          if (!identity_set)
+            throw std::runtime_error("Failed to configure TLS peer verification");
+
+          LOG_PRINT_L2("SSL Handshake....");
+          m_socket.handshake(boost::asio::ssl::stream_base::client);
+          LOG_PRINT_L2("SSL Handshake OK");
+          m_tls_io_active = true;
+        }
+        catch (...)
+        {
+          boost::system::error_code ignored_ec;
+          m_socket.next_layer().close(ignored_ec);
+          throw;
+        }
       }
 
       boost::asio::ip::tcp::socket& get_socket()
@@ -233,8 +299,9 @@ namespace epee
       }
 
     private: 
-      boost::asio::ssl::context m_ssl_context;
+      std::shared_ptr<client_trust> m_trust;
       boost::asio::ssl::stream<boost::asio::ip::tcp::socket> m_socket;
+      std::string m_expected_host;
       bool m_delay_handshake = false;
       bool m_tls_io_active = true;
     };
@@ -335,9 +402,28 @@ namespace epee
         return m_pbackend->on_after_connect();
       }
 
+      bool set_ssl_ca_certificates(const std::string& ca_file)
+      {
+        static_assert(is_ssl, "CA certificates are only used by TLS clients");
+        if (ca_file.empty())
+          return false;
+
+        auto trust = std::make_shared<typename socket_backend<is_ssl>::client_trust>(ca_file);
+        if (trust->load_error)
+        {
+          LOG_ERROR("Failed to load TLS CA certificates from " << ca_file << ": " << trust->load_error.message());
+          return false;
+        }
+        m_pbackend = std::make_shared<socket_backend<is_ssl>>(mr_io_service, std::move(trust));
+        return true;
+      }
+
       void reset()
       {
-        m_pbackend = std::make_shared<socket_backend<is_ssl>>(mr_io_service);
+        if constexpr (is_ssl)
+          m_pbackend = std::make_shared<socket_backend<is_ssl>>(mr_io_service, m_pbackend->m_trust);
+        else
+          m_pbackend = std::make_shared<socket_backend<is_ssl>>(mr_io_service);
       }
 
       template<class const_buff_seq, class handler>
@@ -872,6 +958,11 @@ namespace epee
       void set_domain(const std::string& domain_name)
       {
         m_sct_back.set_domain(domain_name);
+      }
+
+      bool set_ssl_ca_certificates(const std::string& ca_file)
+      {
+        return !m_connected && m_sct_back.set_ssl_ca_certificates(ca_file);
       }
 
       void do_handshake()

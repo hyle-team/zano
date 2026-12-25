@@ -124,6 +124,7 @@ namespace
   const command_line::arg_descriptor<bool>          arg_derive_custom_seed("derive-custom-seed", "Derive seed phrase from custom 24-words secret(advanced option, do it on your own risk)", "");
   const command_line::arg_descriptor<std::string>   arg_generate_new_auditable_wallet  ("generate-new-auditable-wallet", "Generate new auditable wallet and store it to <arg>", "");
   const command_line::arg_descriptor<std::string>   arg_daemon_address  ("daemon-address", "Use daemon instance at <host>:<port>", "");
+  const command_line::arg_descriptor<std::string>   arg_daemon_ssl_ca_certificates("daemon-ssl-ca-certificates", "PEM file that replaces the default CA certificates for an HTTPS daemon address");
   const command_line::arg_descriptor<std::string>   arg_daemon_host  ("daemon-host", "Use daemon instance at host <arg> instead of localhost", "");
   const command_line::arg_descriptor<std::string>   arg_password  ("password", "Wallet password");
   const command_line::arg_descriptor<bool>          arg_allow_weak_password  ( "allow-weak-password", "Allow setting a wallet password that doesn't meet the password policy");
@@ -431,8 +432,29 @@ bool simple_wallet::set_log(const std::vector<std::string> &args)
   return true;
 }
 //----------------------------------------------------------------------------------------------------
-void process_wallet_command_line_params(const po::variables_map& vm, tools::wallet2& wal, bool is_server_mode = true)
+static std::shared_ptr<net_utils::http::https_simple_client> make_daemon_https_client(const po::variables_map& vm)
 {
+  auto client = std::make_shared<net_utils::http::https_simple_client>();
+  if (!client->get_transport().set_ssl_ca_certificates(command_line::get_arg(vm, arg_daemon_ssl_ca_certificates)))
+  {
+    fail_msg_writer() << "Failed to configure --daemon-ssl-ca-certificates";
+    return {};
+  }
+  return client;
+}
+//----------------------------------------------------------------------------------------------------
+bool process_wallet_command_line_params(const po::variables_map& vm, tools::wallet2& wal, bool is_server_mode = true)
+{
+  if (command_line::has_arg(vm, arg_daemon_ssl_ca_certificates))
+  {
+    auto proxy = std::dynamic_pointer_cast<tools::default_http_core_proxy>(wal.get_core_proxy());
+    CHECK_AND_ASSERT_MES(proxy, false, "Daemon CA certificates require the HTTP RPC proxy");
+    auto https_client = make_daemon_https_client(vm);
+    if (!https_client)
+      return false;
+    proxy->set_http_transport(std::move(https_client), command_line::get_arg(vm, arg_daemon_address));
+  }
+
   if (command_line::has_arg(vm, arg_disable_tor_relay))
   {
     wal.set_disable_tor_relay(command_line::get_arg(vm, arg_disable_tor_relay));
@@ -549,6 +571,7 @@ void process_wallet_command_line_params(const po::variables_map& vm, tools::wall
 
     wal.configure_socks_relay(socks_cfg);
   }
+  return true;
 }
 //----------------------------------------------------------------------------------------------------
 bool simple_wallet::init(const boost::program_options::variables_map& vm)
@@ -573,6 +596,14 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     m_daemon_port = RPC_DEFAULT_PORT;
   if (m_daemon_address.empty())
     m_daemon_address = std::string("http://") + m_daemon_host + ":" + std::to_string(m_daemon_port);
+
+  if (command_line::has_arg(vm, arg_daemon_ssl_ca_certificates))
+  {
+    auto https_client = make_daemon_https_client(vm);
+    if (!https_client)
+      return false;
+    m_http_client.set_custom_client(std::move(https_client));
+  }
 
   tools::password_container pwd_container;
   if (command_line::has_arg(vm, arg_password))
@@ -666,7 +697,8 @@ bool simple_wallet::init(const boost::program_options::variables_map& vm)
     if (!process_ki_restoration())
       return false;
   }
-  process_wallet_command_line_params(vm, *m_wallet, false);
+  if (!process_wallet_command_line_params(vm, *m_wallet, false))
+    return false;
 
   m_wallet->init(m_daemon_address);
 
@@ -3802,6 +3834,7 @@ int main(int argc, char* argv[])
   command_line::add_arg(desc_params, arg_password);
   command_line::add_arg(desc_params, arg_allow_weak_password);
   command_line::add_arg(desc_params, arg_daemon_address);
+  command_line::add_arg(desc_params, arg_daemon_ssl_ca_certificates);
   command_line::add_arg(desc_params, arg_daemon_host);
   command_line::add_arg(desc_params, arg_daemon_port);
   command_line::add_arg(desc_params, arg_command);
@@ -3932,6 +3965,18 @@ int main(int argc, char* argv[])
     return custom_seed_builder();
   }
 
+  if (command_line::has_arg(vm, arg_daemon_ssl_ca_certificates))
+  {
+    net_utils::http::url_content daemon_url{};
+    if (command_line::get_arg(vm, arg_daemon_ssl_ca_certificates).empty() ||
+        !net_utils::parse_url(command_line::get_arg(vm, arg_daemon_address), daemon_url) ||
+        daemon_url.schema != "https" || daemon_url.host.empty())
+    {
+      fail_msg_writer() << "--daemon-ssl-ca-certificates requires a PEM file and an HTTPS --daemon-address";
+      return EXIT_FAILURE;
+    }
+  }
+
   if (command_line::has_arg(vm, tools::wallet_rpc_server::arg_rpc_bind_port))
   {
     // runs wallet as RPC server
@@ -4030,7 +4075,8 @@ int main(int argc, char* argv[])
       try
       {
         LOG_PRINT_L0("Initializing wallet...");
-        process_wallet_command_line_params(vm, wal);
+        if (!process_wallet_command_line_params(vm, wal))
+          return EXIT_FAILURE;
         wal.init(daemon_address);
         display_vote_info(wal);
         if (command_line::get_arg(vm, arg_generate_new_wallet).size() || command_line::get_arg(vm, arg_generate_new_auditable_wallet).size())

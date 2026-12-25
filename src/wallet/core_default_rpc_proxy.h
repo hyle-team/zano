@@ -64,6 +64,8 @@ namespace tools
     uint64_t get_download_speed() override;
     // Replaces the HTTP(S) client that carries the requests to the daemon, e.g. with an in-process one (see http_universal_client::set_custom_client)
     void set_http_transport(std::shared_ptr<epee::net_utils::http::i_http_client> ptransport);
+    // binds a fresh, disconnected transport to daemon
+    void set_http_transport(std::shared_ptr<epee::net_utils::http::i_http_client> ptransport, std::string daemon_address);
     void set_plast_daemon_is_disconnected(std::atomic<bool> *plast_daemon_is_disconnected);
     default_http_core_proxy();
   private:
@@ -140,6 +142,7 @@ namespace tools
     epee::critical_section m_lock;
     epee::net_utils::http::http_universal_client m_http_client;
     std::string m_daemon_address;
+    bool m_transport_bound_to_daemon = false; //which we expect in CA
 
     unsigned int m_connection_timeout;
     size_t m_attempts_count;
