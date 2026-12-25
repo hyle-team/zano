@@ -5152,7 +5152,7 @@ void wallet2::append_bare_decoy_candidates(COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AM
 }
 
 void wallet2::plan_decoy_batches_for_sources( size_t fake_outputs_count_, const std::vector<uint64_t>& selected_indices, uint64_t hf4_height,
-  bool bare_candidates_enabled, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& req4, std::vector<mix_input_plan>& plans)
+  bool use_all_decoys_if_found_less_than_required, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& req4, std::vector<mix_input_plan>& plans)
 {
   req4.height_upper_limit = m_last_pow_block_h;
   req4.look_up_strategy = LOOK_UP_STRATEGY_REGULAR_TX;
@@ -5167,13 +5167,21 @@ void wallet2::plan_decoy_batches_for_sources( size_t fake_outputs_count_, const 
     WLT_THROW_IF_FALSE_WALLET_INT_ERR_EX(it != m_transfers.end(), "internal error: idx " << tr_idx << " not found in m_transfers");
     const transfer_details& td = it->second;
 
-    const size_t target_outputs = this->is_auditable()
+    size_t target_outputs = this->is_auditable()
       ? 0
       : (td.is_zc() ? m_core_runtime_config.hf4_minimum_mixins : fake_outputs_count_);
 
+    if (use_all_decoys_if_found_less_than_required && !td.is_zc() && target_outputs > 0)
+    {
+      uint8_t mix_attr = CURRENCY_TO_KEY_OUT_RELAXED;
+      // if td mix_attr == FORCED_NO_MIX then 0 outs forced
+      if (get_mix_attr_from_tx_out_v(td.m_ptx_wallet_info->m_tx.vout[td.m_internal_output_index], mix_attr) && mix_attr == CURRENCY_TO_KEY_OUT_FORCED_NO_MIX)
+        target_outputs = 0;
+    }
+
     const bool needs_decoys = target_outputs > 0;
     size_t batch_idx = SIZE_MAX;
-    const bool use_bare_candidates = needs_decoys && !td.is_zc() && bare_candidates_enabled;
+    const bool use_bare_candidates = needs_decoys && !td.is_zc();
 
     if (needs_decoys)
     {
@@ -5188,13 +5196,7 @@ void wallet2::plan_decoy_batches_for_sources( size_t fake_outputs_count_, const 
       }
       else
       {
-        const size_t overs = (target_outputs + 1);
-        const uint64_t preincluded_height = (td.is_zc() || td.m_ptx_wallet_info->m_block_height < hf4_height)
-          ? td.m_ptx_wallet_info->m_block_height
-          : hf4_height;
-        const uint64_t min_height = td.is_zc() ? hf4_height + 1 : 0;
-
-        append_heights_with_distribution(batch.heights, overs, preincluded_height, min_height, decoy_selection_generator::dist_kind::regular);
+        append_heights_with_distribution(batch.heights, target_outputs + 1, td.m_ptx_wallet_info->m_block_height, hf4_height + 1, decoy_selection_generator::dist_kind::regular);
       }
     }
 
@@ -7632,7 +7634,7 @@ bool wallet2::prepare_tx_sources(size_t fake_outputs_count_, bool use_all_decoys
   COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response resp4 = AUTO_VAL_INIT(resp4);
 
   std::vector<mix_input_plan> plans;
-  plan_decoy_batches_for_sources(fake_outputs_count_, selected_indices, hf4_height, !use_all_decoys_if_found_less_than_required, req4, plans);
+  plan_decoy_batches_for_sources(fake_outputs_count_, selected_indices, hf4_height, use_all_decoys_if_found_less_than_required, req4, plans);
 
 
   // if atleast one input wanted decoys - we make a single request
