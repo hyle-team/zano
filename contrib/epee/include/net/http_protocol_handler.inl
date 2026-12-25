@@ -25,13 +25,18 @@
 // 
 
 
+#include <algorithm>
 #include <boost/regex.hpp>
 #include <boost/lexical_cast.hpp>
+#include <boost/beast/http/rfc7230.hpp>
+#include <boost/beast/core/string.hpp>
 #include "http_protocol_handler.h"
 #include "reg_exp_definer.h"
 #include "string_tools.h"
 #include "file_io_utils.h"
 #include "net_parse_helpers.h"
+#include "misc_language.h"
+#include "gzip_encoding.h"
 
 #define HTTP_MAX_URI_LEN	              	 9000 
 #define HTTP_MAX_PRE_COMMAND_LINE_CHARS		 20 
@@ -193,6 +198,119 @@ namespace net_utils
 		}
 
 
+	//-----------------------------------------------------------------------------------
+	inline std::string select_response_encoding(const fields_list& fields, bool& identity_allowed)
+	{
+		/*
+			Accept-Encoding -> result -> identity_allowed
+			(absent) -> "" -> true
+			gzip, deflate -> "gzip" -> true
+			gzip;q=0.5, deflate;q=1 -> "deflate" -> true
+			gzip;q=0, *;q=1 -> "deflate" -> true
+			gzip;q=0.5, identity;q=1 -> "" -> true
+			gzip, identity;q=0 -> "gzip" -> false
+			br, identity;q=0 -> "" -> false
+		*/
+		using boost::beast::iequals;
+
+		std::string encodings;
+		for (const auto& [name, value] : fields)
+		{
+			if (iequals(name, "Accept-Encoding"))
+				encodings.append(value).push_back(',');
+		}
+
+		// its like "weight parser" for FC 9110 section 12.4.2 allows up to three decimal places 
+		const auto parse_q = [](boost::beast::string_view value)
+		{
+			if (value.empty() || value.size() > 5 || (value[0] != '0' && value[0] != '1') ||
+				(value.size() > 1 && value[1] != '.'))
+				return 0;
+
+			int q = (value[0] - '0') * 1000;
+			int scale = 100;
+			for (size_t i = 2; i < value.size(); ++i, scale /= 10)
+			{
+				if (value[i] < '0' || value[i] > '9')
+					return 0;
+				q += (value[i] - '0') * scale;
+			}
+			return q <= 1000 ? q : 0;
+		};
+
+		// -1 means unlisted, 0 means forbidden
+		int gzip_q = -1, deflate_q = -1, identity_q = -1, wildcard_q = -1;
+		const auto update_q = [&parse_q](int& q, const boost::beast::http::param_list& params)
+		{
+			if (q < 0)
+				q = 1000;
+			for (const auto& [key, value] : params)
+			{
+				if (iequals(key, "q"))
+					q = (std::min)(q, parse_q(value));
+			}
+		};
+
+		for (const auto& [name, params] : boost::beast::http::ext_list{encodings})
+		{
+			if (iequals(name, "gzip"))
+				update_q(gzip_q, params);
+			else if (iequals(name, "deflate"))
+				update_q(deflate_q, params);
+			else if (iequals(name, "identity"))
+				update_q(identity_q, params);
+			else if (name == "*")
+				update_q(wildcard_q, params);
+		}
+
+		//keep responses uncompressed when Accept-Encoding is absent
+		if (gzip_q < 0)
+			gzip_q = wildcard_q;
+		if (deflate_q < 0)
+			deflate_q = wildcard_q;
+
+		// if identity is specified, use its weight
+		identity_allowed = identity_q < 0 ? wildcard_q != 0 : identity_q > 0;
+		const int best_q = (std::max)(gzip_q, deflate_q);
+		if (best_q <= 0 || identity_q > best_q)
+			return {};
+
+		// if equal - gzip > deflate
+		return gzip_q >= deflate_q ? "gzip" : "deflate";
+	}
+	//-----------------------------------------------------------------------------------
+	inline void apply_response_compression(const http_request_info& query_info, http_response_info& response)
+	{
+		//if success response with body
+		if (response.m_response_code == 200 &&
+			query_info.m_http_method != http_method_head &&
+			!response.m_body.empty() &&
+			response.m_header_info.m_content_encoding.empty() &&
+			get_value_from_fields_list("Content-Encoding", response.m_additional_fields).empty() &&
+			get_value_from_fields_list("Range", query_info.m_header_info.m_etc_fields).empty())
+		{
+			bool identity_allowed = true;
+			const auto encoding = select_response_encoding(query_info.m_header_info.m_etc_fields, identity_allowed);
+
+			//for cache
+			response.m_additional_fields.emplace_back("Vary", "Accept-Encoding");
+
+			constexpr size_t min_compression_size = 1024; // no reason lose CPU for < 1024 size
+			if (!encoding.empty() &&
+				response.m_body.size() <= max_decoded_response_body_size &&
+				(response.m_body.size() >= min_compression_size || !identity_allowed) &&
+				gzip_encoder_lyambda(Z_BEST_SPEED, encoding == "deflate").try_compress(response.m_body, identity_allowed)) // compress
+			{
+				response.m_additional_fields.emplace_back("Content-Encoding", encoding);
+			}
+			else if (!identity_allowed)
+			{
+				response.m_response_code = 406;
+				response.m_response_comment = "Not Acceptable";
+				response.m_body.clear();
+			}
+		}
+	}
 
 
 		//--------------------------------------------------------------------------------------------
@@ -554,6 +672,9 @@ namespace net_utils
 		http_response_info response;
 		bool res = handle_request(query_info, response);
 		//CHECK_AND_ASSERT_MES(res, res, "handle_request(query_info, response) returned false" );
+
+		if (res)
+			apply_response_compression(query_info, response);
 
 		std::string response_data = get_response_header(response);
 		

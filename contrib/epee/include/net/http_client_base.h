@@ -44,6 +44,10 @@ namespace epee
           this->stop(collect_remains);
         return res;
       }
+      virtual bool is_complete() const
+      {
+        return true;
+      }
     };
 
 
