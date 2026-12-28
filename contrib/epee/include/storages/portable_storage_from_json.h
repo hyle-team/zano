@@ -154,8 +154,8 @@ namespace epee
               misc_utils::parse::match_word2(it, buf_end, word);
               if(boost::iequals(word, "null"))
               {
+                stg.record_skipped_json_field(name, current_section);
                 state = match_state_wonder_after_value;
-                //just skip this, 
               }else if(boost::iequals(word, "true"))
               {
                 stg.set_value(name, true, current_section);              
@@ -232,6 +232,7 @@ namespace epee
               array_md = array_mode_numbers;
             }else if(*it == ']')//empty array
             {
+              stg.record_skipped_json_field(name, current_section);
               array_md = array_mode_undifined;
               state = match_state_wonder_after_value;
             }else if(isalpha(*it) )

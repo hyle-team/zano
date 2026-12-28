@@ -597,6 +597,8 @@ namespace plain_wallet
     GET_INSTANCE_PTR(inst_ptr);
     epee::json_rpc::response<std::list<view::open_wallet_response>, epee::json_rpc::dummy_error> ok_response = AUTO_VAL_INIT(ok_response);
     inst_ptr->gwm.get_opened_wallets(ok_response.result);
+    for (auto& wallet : ok_response.result)
+      wallet.pass_base64 = epee::string_encoding::base64_encode(wallet.pass);
     return sanitized_store_to_json(ok_response);
     PLAIN_WALLET_CATCH();
   }
@@ -785,7 +787,8 @@ namespace plain_wallet
       else if (method_name == "open")
       {
         view::open_wallet_request owr = AUTO_VAL_INIT(owr);
-        if (!epee::serialization::load_t_from_json(owr, params))
+        if (!epee::serialization::load_t_from_json(owr, params) ||
+            !tools::apply_base64_password(owr.pass_base64, owr.pass))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
@@ -799,7 +802,9 @@ namespace plain_wallet
       else if (method_name == "restore")
       {
         view::restore_wallet_request rwr = AUTO_VAL_INIT(rwr);
-        if (!epee::serialization::load_t_from_json(rwr, params))
+        if (!epee::serialization::load_t_from_json(rwr, params) ||
+            !tools::apply_base64_password(rwr.pass_base64, rwr.pass) ||
+            !tools::apply_base64_password(rwr.seed_pass_base64, rwr.seed_pass))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
@@ -813,7 +818,8 @@ namespace plain_wallet
       else if (method_name == "restore_from_derivations")
       {
         view::restore_wallet_from_derivation_request rwr = AUTO_VAL_INIT(rwr);
-        if (!epee::serialization::load_t_from_json(rwr, params))
+        if (!epee::serialization::load_t_from_json(rwr, params) ||
+            !tools::apply_base64_password(rwr.pass_base64, rwr.pass))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
@@ -827,7 +833,8 @@ namespace plain_wallet
       else if (method_name == "get_seed_phrase_info")
       {
         view::seed_info_param sip = AUTO_VAL_INIT(sip);
-        if (!epee::serialization::load_t_from_json(sip, params))
+        if (!epee::serialization::load_t_from_json(sip, params) ||
+            !tools::apply_base64_seed_password(sip.seed_password_base64, sip.seed_password))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
