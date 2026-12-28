@@ -160,9 +160,17 @@ TEST(plain_wallet_password_json, seed_export_and_verification)
   EXPECT_TRUE(result.response_data.hash_sum_matched);
   EXPECT_EQ(acc.get_public_address_str(), result.response_data.address);
 
-  check.seed_password_base64 = "!";
-  EXPECT_FALSE(rpc.on_get_seed_phrase_info(check, info, error, ctx));
-  EXPECT_EQ(WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT, error.code);
+  for (const char* invalid : {"!", ""})
+  {
+    check.seed_password_base64 = invalid;
+    EXPECT_FALSE(rpc.on_get_seed_phrase_info(check, info, error, ctx));
+    EXPECT_EQ(WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT, error.code);
+  }
+
+  view::api_response response{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(response, plain_wallet::sync_call("get_seed_phrase_info", 0,
+    R"({"seed_password":"old","seed_password_base64":""})")));
+  EXPECT_EQ("Wrong parameter", response.error_code);
 }
 
 TEST(plain_wallet_password_json, seed_export_password_combinations)
@@ -182,7 +190,7 @@ TEST(plain_wallet_password_json, seed_export_password_combinations)
     {R"({"seed_password":"MTIzNDU2"})", "MTIzNDU2"},
     {R"({"seed_password_base64":""})", ""},
     {R"({"seed_password":"","seed_password_base64":""})", ""},
-    {R"({"seed_password":"old","seed_password_base64":""})", ""},
+    {R"({"seed_password":"old","seed_password_base64":""})", nullptr},
     {R"({"seed_password_base64":"MTIzNDU2"})", "123456"},
     {R"({"seed_password":"","seed_password_base64":"MTIzNDU2"})", "123456"},
     {R"({"seed_password":"old","seed_password_base64":"MTIzNDU2"})", "123456"},

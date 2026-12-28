@@ -442,7 +442,7 @@ namespace tools
   static bool get_rpc_seed_password(const Request& req, std::string& password, epee::json_rpc::error& er)
   {
     password = req.seed_password;
-    if (apply_base64_password(req.seed_password_base64, password))
+    if (apply_base64_seed_password(req.seed_password_base64, password))
       return true;
     er.code = WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT;
     er.message = "Invalid seed_password_base64";

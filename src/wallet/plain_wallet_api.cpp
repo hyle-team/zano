@@ -834,7 +834,7 @@ namespace plain_wallet
       {
         view::seed_info_param sip = AUTO_VAL_INIT(sip);
         if (!epee::serialization::load_t_from_json(sip, params) ||
-            !tools::apply_base64_password(sip.seed_password_base64, sip.seed_password))
+            !tools::apply_base64_seed_password(sip.seed_password_base64, sip.seed_password))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
