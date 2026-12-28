@@ -234,14 +234,13 @@ public:
   };
 
 
-  struct request_get_smart_wallet_info
+  struct request_get_smart_wallet_info : public tools::wallet_public::wallet_restore_info_param
   {
     uint64_t wallet_id;
-    std::string seed_password;
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(wallet_id)
-      KV_SERIALIZE_BLOB_AS_BASE64_STRING(seed_password)
+      KV_CHAIN_BASE(tools::wallet_public::wallet_restore_info_param)
     END_KV_SERIALIZE_MAP()
   };
 

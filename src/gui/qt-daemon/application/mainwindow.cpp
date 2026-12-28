@@ -69,6 +69,7 @@ QString make_response_dbg(const T& r, const std::string& location)
   }
 
 #include "mainwindow.h"
+#include "wallet/wallet_helpers.h"
 #include "html_content_hash.h"
 #include "web_channel_bridge.h"
 #include "currency_core/currency_config.h"
@@ -2375,6 +2376,11 @@ QString MainWindow::get_smart_wallet_info(const QString& param)
   TRY_ENTRY();
   LOG_API_TIMING();
   PREPARE_ARG_FROM_JSON(view::request_get_smart_wallet_info, wo);
+  if (!tools::apply_base64_seed_password(wo.seed_password_base64, wo.seed_password))
+  {
+    default_ar.error_code = API_RETURN_CODE_BAD_ARG;
+    return MAKE_RESPONSE(default_ar);
+  }
   PREPARE_RESPONSE(view::get_restore_info_response, ar);
   ar.error_code = m_backend.get_wallet_restore_info(wo.wallet_id, ar.response_data.seed_phrase, wo.seed_password);
   return MAKE_RESPONSE(ar);
@@ -2556,7 +2562,8 @@ QString MainWindow::is_valid_restore_wallet_text(const QString& param)
   TRY_ENTRY();
   LOG_API_TIMING();
   PREPARE_ARG_FROM_JSON(view::seed_info_param, rwtp);
-  rwtp.seed_password = epee::string_encoding::base64_decode(rwtp.seed_password);
+  if (!tools::apply_base64_seed_password(rwtp.seed_password_base64, rwtp.seed_password))
+    return API_RETURN_CODE_FALSE;
   return m_backend.is_valid_brain_restore_data(rwtp.seed_phrase, rwtp.seed_password).c_str();
   CATCH_ENTRY2(API_RETURN_CODE_INTERNAL_ERROR);
 }
@@ -2566,7 +2573,11 @@ QString MainWindow::get_seed_phrase_info(const QString& param)
   TRY_ENTRY();
   LOG_API_TIMING();
   PREPARE_ARG_FROM_JSON(view::seed_info_param, rwtp);
-  rwtp.seed_password = epee::string_encoding::base64_decode(rwtp.seed_password);
+  if (!tools::apply_base64_seed_password(rwtp.seed_password_base64, rwtp.seed_password))
+  {
+    default_ar.error_code = API_RETURN_CODE_BAD_ARG;
+    return MAKE_RESPONSE(default_ar);
+  }
   PREPARE_RESPONSE(view::seed_phrase_info, ar);
   ar.error_code = m_backend.get_seed_phrase_info(rwtp.seed_phrase, rwtp.seed_password, ar.response_data).c_str();
   LOG_PRINT_CYAN("[get_seed_phrase_info]:" << epee::serialization::store_t_to_json(ar), LOG_LEVEL_0);

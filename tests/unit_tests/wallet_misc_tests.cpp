@@ -38,15 +38,23 @@ TEST(gui_password_json, gui_request_fields_preserve_password_bytes)
     EXPECT_EQ(password, reset.pass);
 
     view::request_get_smart_wallet_info seed{};
-    ASSERT_TRUE(epee::serialization::load_t_from_json(seed, R"({"wallet_id":7,"seed_password":")" + encoded + R"("})"));
+    ASSERT_TRUE(epee::serialization::load_t_from_json(seed, R"({"wallet_id":7,"seed_password_base64":")" + encoded + R"("})"));
     EXPECT_EQ(7u, seed.wallet_id);
+    ASSERT_TRUE(seed.seed_password_base64.has_value());
+    ASSERT_TRUE(tools::apply_base64_seed_password(seed.seed_password_base64, seed.seed_password));
     EXPECT_EQ(password, seed.seed_password);
+
+    view::seed_info_param check{};
+    ASSERT_TRUE(epee::serialization::load_t_from_json(check, R"({"seed_phrase":"test phrase","seed_password_base64":")" + encoded + R"("})"));
+    ASSERT_TRUE(check.seed_password_base64.has_value());
+    ASSERT_TRUE(tools::apply_base64_seed_password(check.seed_password_base64, check.seed_password));
+    EXPECT_EQ(password, check.seed_password);
   }
 }
 
 TEST(gui_password_json, shared_request_fields_preserve_transport_and_plain_api)
 {
-  // These structs are shared with plain_wallet_api and public RPC. Only the GUI decodes Base64.
+  // The GUI still uses Base64 in pass and seed_pass for open and restore.
   view::open_wallet_request open{};
   ASSERT_TRUE(epee::serialization::load_t_from_json(open, R"({"path":"test.wallet","pass":"cGFceDQxc3M="})"));
   EXPECT_EQ("test.wallet", open.path);
@@ -61,18 +69,20 @@ TEST(gui_password_json, shared_request_fields_preserve_transport_and_plain_api)
   EXPECT_EQ(R"(pa\x41ss)", epee::string_encoding::base64_decode(restore.pass));
   EXPECT_EQ("\xC3\xA8\xF0\x9F\x98\x80", epee::string_encoding::base64_decode(restore.seed_pass));
 
-  view::seed_info_param seed{};
-  ASSERT_TRUE(epee::serialization::load_t_from_json(seed, R"({"seed_phrase":"test phrase","seed_password":"w6jwn5iA"})"));
-  EXPECT_EQ("test phrase", seed.seed_phrase);
-  EXPECT_EQ("\xC3\xA8\xF0\x9F\x98\x80", epee::string_encoding::base64_decode(seed.seed_password));
-
   ASSERT_TRUE(epee::serialization::load_t_from_json(open, R"({"pass":"plain password"})"));
   EXPECT_EQ("plain password", open.pass);
   ASSERT_TRUE(epee::serialization::load_t_from_json(restore, R"({"pass":"plain password","seed_pass":"seed password"})"));
   EXPECT_EQ("plain password", restore.pass);
   EXPECT_EQ("seed password", restore.seed_pass);
-  ASSERT_TRUE(epee::serialization::load_t_from_json(seed, R"({"seed_password":"seed password"})"));
-  EXPECT_EQ("seed password", seed.seed_password);
+  view::seed_info_param seed{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(seed, R"({"seed_phrase":"test phrase","seed_password":"MTIzNDU2"})"));
+  EXPECT_EQ("test phrase", seed.seed_phrase);
+  ASSERT_TRUE(tools::apply_base64_seed_password(seed.seed_password_base64, seed.seed_password));
+  EXPECT_EQ("MTIzNDU2", seed.seed_password);
+
+  view::request_get_smart_wallet_info export_request{};
+  ASSERT_TRUE(epee::serialization::load_t_from_json(export_request, R"({"wallet_id":7,"seed_password":"old","seed_password_base64":""})"));
+  EXPECT_FALSE(tools::apply_base64_seed_password(export_request.seed_password_base64, export_request.seed_password));
 }
 
 TEST(plain_wallet_password_json, password_fields_are_independent)
