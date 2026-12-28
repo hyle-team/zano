@@ -2135,7 +2135,11 @@ QString MainWindow::generate_wallet(const QString& param)
   LOG_API_TIMING();
   //return que_call2<view::open_wallet_request>("generate_wallet", param, [this](const view::open_wallet_request& owd, view::api_response& ar){
   PREPARE_ARG_FROM_JSON(view::open_wallet_request, owd);
-  owd.pass = epee::string_encoding::base64_decode(owd.pass);
+  if (!tools::apply_base64_password(owd.pass_base64, owd.pass))
+  {
+    default_ar.error_code = API_RETURN_CODE_BAD_ARG;
+    return MAKE_RESPONSE(default_ar);
+  }
   PREPARE_RESPONSE(view::open_wallet_response, ar);
   if (!m_allow_weak_password && !currency::validate_password(owd.pass, WALLET_PASSWORD_MIN_LENGTH, WALLET_PASSWORD_MAX_LENGTH))
   {
@@ -2154,8 +2158,12 @@ QString MainWindow::restore_wallet(const QString& param)
   LOG_API_TIMING();
   //return que_call2<view::restore_wallet_request>("restore_wallet", param, [this](const view::restore_wallet_request& owd, view::api_response& ar){
   PREPARE_ARG_FROM_JSON(view::restore_wallet_request, owd);
-  owd.pass = epee::string_encoding::base64_decode(owd.pass);
-  owd.seed_pass = epee::string_encoding::base64_decode(owd.seed_pass);
+  if (!tools::apply_base64_password(owd.pass_base64, owd.pass) ||
+      !tools::apply_base64_password(owd.seed_pass_base64, owd.seed_pass))
+  {
+    default_ar.error_code = API_RETURN_CODE_BAD_ARG;
+    return MAKE_RESPONSE(default_ar);
+  }
   PREPARE_RESPONSE(view::open_wallet_response, ar);
   if (!m_allow_weak_password && !currency::validate_password(owd.pass, WALLET_PASSWORD_MIN_LENGTH, WALLET_PASSWORD_MAX_LENGTH))
   {
@@ -2184,7 +2192,11 @@ QString MainWindow::open_wallet(const QString& param)
 
   //return que_call2<view::open_wallet_request>("open_wallet", param, [this](const view::open_wallet_request& owd, view::api_response& ar){
   PREPARE_ARG_FROM_JSON(view::open_wallet_request, owd);
-  owd.pass = epee::string_encoding::base64_decode(owd.pass);
+  if (!tools::apply_base64_password(owd.pass_base64, owd.pass))
+  {
+    default_ar.error_code = API_RETURN_CODE_BAD_ARG;
+    return MAKE_RESPONSE(default_ar);
+  }
   PREPARE_RESPONSE(view::open_wallet_response, ar);
   ar.error_code = m_backend.open_wallet(epee::string_encoding::utf8_to_wstring(owd.path), owd.pass, owd.txs_to_return, ar.response_data, owd.exclude_mining_txs);
   return MAKE_RESPONSE(ar);

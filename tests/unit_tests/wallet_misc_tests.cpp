@@ -54,26 +54,30 @@ TEST(gui_password_json, gui_request_fields_preserve_password_bytes)
 
 TEST(gui_password_json, shared_request_fields_preserve_transport_and_plain_api)
 {
-  // The GUI still uses Base64 in pass and seed_pass for open and restore.
   view::open_wallet_request open{};
-  ASSERT_TRUE(epee::serialization::load_t_from_json(open, R"({"path":"test.wallet","pass":"cGFceDQxc3M="})"));
+  ASSERT_TRUE(epee::serialization::load_t_from_json(open, R"({"path":"test.wallet","pass_base64":"TVRJek5EVTI="})"));
   EXPECT_EQ("test.wallet", open.path);
-  ASSERT_EQ("cGFceDQxc3M=", open.pass);
-  EXPECT_EQ(R"(pa\x41ss)", epee::string_encoding::base64_decode(open.pass));
+  ASSERT_TRUE(tools::apply_base64_password(open.pass_base64, open.pass));
+  EXPECT_EQ("MTIzNDU2", open.pass);
 
   view::restore_wallet_request restore{};
   ASSERT_TRUE(epee::serialization::load_t_from_json(restore,
-    R"({"pass":"cGFceDQxc3M=","seed_pass":"w6jwn5iA","seed_phrase":"test phrase","path":"test.wallet"})"));
+    R"({"pass_base64":"cGFceDQxc3M=","seed_pass_base64":"w6jwn5iA","seed_phrase":"test phrase","path":"test.wallet"})"));
   EXPECT_EQ("test phrase", restore.seed_phrase);
   EXPECT_EQ("test.wallet", restore.path);
-  EXPECT_EQ(R"(pa\x41ss)", epee::string_encoding::base64_decode(restore.pass));
-  EXPECT_EQ("\xC3\xA8\xF0\x9F\x98\x80", epee::string_encoding::base64_decode(restore.seed_pass));
+  ASSERT_TRUE(tools::apply_base64_password(restore.pass_base64, restore.pass));
+  ASSERT_TRUE(tools::apply_base64_password(restore.seed_pass_base64, restore.seed_pass));
+  EXPECT_EQ(R"(pa\x41ss)", restore.pass);
+  EXPECT_EQ("\xC3\xA8\xF0\x9F\x98\x80", restore.seed_pass);
 
   ASSERT_TRUE(epee::serialization::load_t_from_json(open, R"({"pass":"plain password"})"));
+  ASSERT_TRUE(tools::apply_base64_password(open.pass_base64, open.pass));
   EXPECT_EQ("plain password", open.pass);
-  ASSERT_TRUE(epee::serialization::load_t_from_json(restore, R"({"pass":"plain password","seed_pass":"seed password"})"));
+  ASSERT_TRUE(epee::serialization::load_t_from_json(restore, R"({"pass":"plain password","seed_pass":"MTIzNDU2"})"));
+  ASSERT_TRUE(tools::apply_base64_password(restore.pass_base64, restore.pass));
+  ASSERT_TRUE(tools::apply_base64_password(restore.seed_pass_base64, restore.seed_pass));
   EXPECT_EQ("plain password", restore.pass);
-  EXPECT_EQ("seed password", restore.seed_pass);
+  EXPECT_EQ("MTIzNDU2", restore.seed_pass);
   view::seed_info_param seed{};
   ASSERT_TRUE(epee::serialization::load_t_from_json(seed, R"({"seed_phrase":"test phrase","seed_password":"MTIzNDU2"})"));
   EXPECT_EQ("test phrase", seed.seed_phrase);
