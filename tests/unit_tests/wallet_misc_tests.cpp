@@ -171,6 +171,76 @@ TEST(plain_wallet_password_json, malformed_password_does_not_fall_back)
   EXPECT_EQ("Wrong parameter", response.error_code);
 }
 
+TEST(plain_wallet_password_json, null_and_empty_arrays_are_not_missing_passwords)
+{
+  for (const char* value : {"null", "[]"})
+  {
+    SCOPED_TRACE(value);
+    const std::pair<const char*, std::string> cases[] = {
+      {"open", std::string(R"({"pass":)") + value + "}"},
+      {"open", std::string(R"({"pass":"old","pass_base64":)") + value + "}"},
+      {"restore", std::string(R"({"pass_base64":)") + value + "}"},
+      {"restore", std::string(R"({"seed_pass":)") + value + "}"},
+      {"restore", std::string(R"({"seed_pass":"old","seed_pass_base64":)") + value + "}"},
+      {"restore_from_derivations", std::string(R"({"pass_base64":)") + value + "}"},
+      {"get_seed_phrase_info", std::string(R"({"seed_password":)") + value + "}"},
+      {"get_seed_phrase_info", std::string(R"({"seed_password":"old","seed_password_base64":)") + value + "}"}
+    };
+    for (const auto& [method, params] : cases)
+    {
+      SCOPED_TRACE(params);
+      view::api_response response{};
+      ASSERT_TRUE(epee::serialization::load_t_from_json(response, plain_wallet::sync_call(method, 0, params)));
+      EXPECT_EQ("Wrong parameter", response.error_code);
+    }
+  }
+}
+
+TEST(gui_password_json, null_and_empty_arrays_are_not_missing_passwords)
+{
+  view::password_data master{};
+  view::reset_pass_request reset{};
+  view::request_get_smart_wallet_info seed{};
+  EXPECT_FALSE(epee::serialization::load_t_from_json(master, R"({"pass":null})"));
+  EXPECT_FALSE(epee::serialization::load_t_from_json(reset, R"({"wallet_id":7,"pass":[]})"));
+  EXPECT_FALSE(epee::serialization::load_t_from_json(seed, R"({"wallet_id":7,"seed_password_base64":null})"));
+  EXPECT_FALSE(epee::serialization::load_t_from_json(seed, R"({"wallet_id":7,"seed_password":[]})"));
+}
+
+TEST(plain_wallet_password_json, invalid_seed_password_type_prevents_rpc_export)
+{
+  account_base acc;
+  acc.generate();
+  auto wallet = std::make_shared<tools::wallet2>();
+  wallet->assign_account(acc);
+  tools::wallet_rpc_server rpc(wallet);
+  tools::wallet_rpc_server::connection_context ctx{};
+
+  for (const char* params : {
+    R"({"seed_password_base64":null})",
+    R"({"seed_password_base64":[]})",
+    R"({"seed_password":"old","seed_password_base64":null})",
+    R"({"seed_password":"old","seed_password_base64":[ ]})",
+    R"({"seed_password":null})",
+    R"({"seed_password":[]})",
+    R"({"seed_password_\u0062ase64":null})"})
+  {
+    SCOPED_TRACE(params);
+    epee::net_utils::http::http_request_info query{};
+    epee::net_utils::http::http_response_info response{};
+    bool found = false;
+    query.m_URI = "/json_rpc";
+    query.m_body = std::string(R"({"jsonrpc":"2.0","id":"1","method":"get_restore_info","params":)") + params + "}";
+    ASSERT_TRUE(rpc.handle_http_request_map(query, response, ctx, found));
+    ASSERT_TRUE(found);
+    std::istringstream input(response.m_body);
+    boost::property_tree::ptree json;
+    boost::property_tree::read_json(input, json);
+    EXPECT_EQ(-32602, json.get<int>("error.code"));
+    EXPECT_EQ(0u, json.count("result"));
+  }
+}
+
 TEST(plain_wallet_password_json, seed_export_and_verification)
 {
   using export_rpc = tools::wallet_public::COMMAND_RPC_GET_WALLET_RESTORE_INFO;
@@ -235,6 +305,7 @@ TEST(plain_wallet_password_json, seed_export_password_combinations)
     {R"({"seed_password":"","seed_password_base64":""})", ""},
     {R"({"seed_password":"old","seed_password_base64":""})", nullptr},
     {R"({"seed_password_base64":"MTIzNDU2"})", "123456"},
+    {R"({"seed_password_base64":"MTIzNDU2","extra":null,"list":[],"nested":{"seed_password_base64":null}})", "123456"},
     {R"({"seed_password":"","seed_password_base64":"MTIzNDU2"})", "123456"},
     {R"({"seed_password":"old","seed_password_base64":"MTIzNDU2"})", "123456"},
     {R"({"seed_password_base64":"!"})", nullptr},

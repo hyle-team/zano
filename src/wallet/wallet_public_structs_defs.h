@@ -485,6 +485,8 @@ namespace tools::wallet_public
     std::optional<std::string> seed_password_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"seed_password", "seed_password_base64"});
       KV_SERIALIZE(seed_phrase)     DOC_DSCR("Mnemonic seed phrase used for wallet recovery or generation.") DOC_EXMP("girlfriend unlike mutter tightly social silent expect constant bid nowhere reach flower bite salt lightning conversation dog rush quietly become usually midnight each secret offer class") DOC_END
       KV_SERIALIZE(seed_password)   DOC_DSCR("Password used to encrypt or decrypt the mnemonic seed phrase, if applicable.") DOC_EXMP("0101010103") DOC_END
       KV_SERIALIZE(seed_password_base64) DOC_DSCR("Optional Base64 of the seed password. Takes precedence over seed_password. An empty string is invalid if seed_password is non-empty.") DOC_EXMP("MDEwMTAxMDEwMw==") DOC_END
@@ -599,6 +601,8 @@ namespace tools::wallet_public
     std::optional<std::string> seed_password_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"seed_password", "seed_password_base64"});
       KV_SERIALIZE(seed_password) DOC_DSCR("Password to secure wallet's seed")  DOC_EXMP("010101012") DOC_END
       KV_SERIALIZE(seed_password_base64) DOC_DSCR("Optional Base64 of the seed password. Takes precedence over seed_password. An empty string is invalid if seed_password is non-empty.") DOC_EXMP("MDEwMTAxMDEy") DOC_END
     END_KV_SERIALIZE_MAP()

@@ -382,6 +382,8 @@ public:
     std::optional<std::string> pass_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass", "pass_base64"});
       KV_SERIALIZE(pass)
       KV_SERIALIZE(pass_base64)
       KV_SERIALIZE(path)
@@ -422,6 +424,8 @@ public:
     std::string pass;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass"});
       KV_SERIALIZE(wallet_id)
       KV_SERIALIZE_BLOB_AS_BASE64_STRING(pass)
     END_KV_SERIALIZE_MAP()
@@ -438,6 +442,8 @@ public:
     std::optional<std::string> seed_pass_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass", "pass_base64", "seed_pass", "seed_pass_base64"});
       KV_SERIALIZE(pass)
       KV_SERIALIZE(pass_base64)
       KV_SERIALIZE(path)
@@ -458,6 +464,8 @@ public:
 
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass", "pass_base64"});
       KV_SERIALIZE(pass)
       KV_SERIALIZE(pass_base64)
       KV_SERIALIZE(path)
@@ -558,6 +566,8 @@ public:
     std::string pass;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass"});
       KV_SERIALIZE_BLOB_AS_BASE64_STRING(pass)
     END_KV_SERIALIZE_MAP()
   };
