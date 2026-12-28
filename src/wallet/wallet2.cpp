@@ -9269,8 +9269,18 @@ void wallet2::sweep_below(const crypto::public_key& asset_id, size_t fake_outs_c
     max_fake_outs_count = std::max(max_fake_outs_count, get_fake_outs_count_for_transfer(m_transfers.at(selected_transfers[i])));
 
   static const size_t estimated_bytes_per_input = 85;
+  constexpr auto estimate_max_inputs = [](uint64_t tx_blob_size_limit, size_t mixins) -> size_t
+  {
+    return static_cast<size_t>(tx_blob_size_limit / (estimated_bytes_per_input * (mixins + 1.5)));
+  };
+
+  // for example, min(256, floor(122799 / (85 * (15 + 1.5)))) gives 87 batches
+  constexpr uint64_t largest_tx_blob_size_limit = std::max(get_tx_pool_max_tx_blob_size(false, false), get_tx_pool_max_tx_blob_size(true, false));
+  static_assert(RPC_LIMIT_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4_BATCHES == std::min<size_t>(CURRENCY_TX_MAX_ALLOWED_INPUTS, estimate_max_inputs(largest_tx_blob_size_limit, CURRENCY_HF4_MANDATORY_DECOY_SET_SIZE)),
+    "v4 batch limit must match the default ZC sweep_below input limit");
+
   const uint64_t tx_blob_size_limit = get_tx_pool_max_tx_blob_size(is_in_hardfork_zone(ZANO_HARDFORK_06), false);
-  const size_t estimated_max_inputs = static_cast<size_t>(tx_blob_size_limit / (estimated_bytes_per_input * (max_fake_outs_count + 1.5))); // estimated number of maximum tx inputs under the tx size limit of tx pool
+  const size_t estimated_max_inputs = estimate_max_inputs(tx_blob_size_limit, max_fake_outs_count);  // estimated number of maximum tx inputs under the tx size limit of tx pool
   st_index_upper_boundary = std::min(st_index_upper_boundary, estimated_max_inputs);
 
   WLT_THROW_IF_FALSE_WALLET_EX_MES(st_index_upper_boundary >= minimum_inputs, error::tx_too_big,

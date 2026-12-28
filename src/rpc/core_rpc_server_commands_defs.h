@@ -648,6 +648,8 @@ namespace currency
   #define LOOK_UP_STRATEGY_POS_COINBASE         "LOOK_UP_STRATEGY_POS_COINBASE"
   // fallback accept any
   #define LOOK_UP_STRATEGY_ANY                  "LOOK_UP_STRATEGY_ANY"
+  // one batch per input in a default ZC sweep_below
+  #define RPC_LIMIT_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4_BATCHES 87
   struct COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4
   {
     DOC_COMMAND("Retrieves bare decoy outputs by global amount index and Zarcanum decoy outputs by block height.");
