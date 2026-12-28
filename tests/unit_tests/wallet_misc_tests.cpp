@@ -2,6 +2,8 @@
 // Distributed under the MIT/X11 software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <sstream>
+#include <boost/property_tree/json_parser.hpp>
 #include "gtest/gtest.h"
 #include "epee/include/include_base_utils.h"
 #include "wallet/wallet2.h"
@@ -123,6 +125,33 @@ TEST(plain_wallet_password_json, password_fields_are_independent)
   ASSERT_TRUE(epee::serialization::load_t_from_json(derivation, R"({"pass_base64":"w6jwn5iA"})"));
   ASSERT_TRUE(tools::apply_base64_password(derivation.pass_base64, derivation.pass));
   EXPECT_EQ("\xC3\xA8\xF0\x9F\x98\x80", derivation.pass);
+}
+
+TEST(plain_wallet_password_json, opened_wallets_password_for_standard_json_readers)
+{
+  epee::json_rpc::response<std::list<view::open_wallet_response>, epee::json_rpc::dummy_error> response{};
+  auto& wallet = response.result.emplace_back();
+  EXPECT_EQ(std::string::npos, epee::serialization::store_t_to_json(response).find("pass_base64"));
+
+  const std::pair<std::string, std::string> cases[] = {
+    {R"(pa\x41ss)", R"(pa\x5Cx41ss)"},
+    {"MTIzNDU2", "MTIzNDU2"},
+    {"\xC3\xA8\xF0\x9F\x98\x80", "\xC3\xA8\xF0\x9F\x98\x80"},
+    {"", ""}
+  };
+  for (const auto& [password, legacy_view] : cases)
+  {
+    wallet.pass = password;
+    wallet.pass_base64 = epee::string_encoding::base64_encode(wallet.pass);
+    std::istringstream stream(epee::serialization::store_t_to_json(response));
+    boost::property_tree::ptree json;
+    boost::property_tree::read_json(stream, json);
+    const auto& result = json.get_child("result");
+    ASSERT_EQ(1u, result.size());
+    const auto& item = result.front().second;
+    EXPECT_EQ(legacy_view, item.get<std::string>("pass"));
+    EXPECT_EQ(password, epee::string_encoding::base64_decode(item.get<std::string>("pass_base64")));
+  }
 }
 
 TEST(plain_wallet_password_json, malformed_password_does_not_fall_back)

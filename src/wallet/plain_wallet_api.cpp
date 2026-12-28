@@ -599,6 +599,8 @@ namespace plain_wallet
     GET_INSTANCE_PTR(inst_ptr);
     epee::json_rpc::response<std::list<view::open_wallet_response>, epee::json_rpc::dummy_error> ok_response = AUTO_VAL_INIT(ok_response);
     inst_ptr->gwm.get_opened_wallets(ok_response.result);
+    for (auto& wallet : ok_response.result)
+      wallet.pass_base64 = epee::string_encoding::base64_encode(wallet.pass);
     return sanitized_store_to_json(ok_response);
     PLAIN_WALLET_CATCH();
   }

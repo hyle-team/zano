@@ -482,6 +482,7 @@ public:
     uint64_t wallet_file_size;
     std::string name;
     std::string pass;
+    std::optional<std::string> pass_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(wallet_id)
@@ -497,6 +498,7 @@ public:
       KV_SERIALIZE(wallet_file_size)
       KV_SERIALIZE(name)
       KV_SERIALIZE(pass)
+      KV_SERIALIZE(pass_base64)
     END_KV_SERIALIZE_MAP()
   };
 
