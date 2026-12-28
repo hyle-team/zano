@@ -5152,7 +5152,7 @@ void wallet2::append_bare_decoy_candidates(COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AM
 }
 
 void wallet2::plan_decoy_batches_for_sources( size_t fake_outputs_count_, const std::vector<uint64_t>& selected_indices, uint64_t hf4_height,
-  bool bare_candidates_enabled, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& req4, std::vector<mix_input_plan>& plans)
+  bool use_all_decoys_if_found_less_than_required, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& req4, std::vector<mix_input_plan>& plans)
 {
   req4.height_upper_limit = m_last_pow_block_h;
   req4.look_up_strategy = LOOK_UP_STRATEGY_REGULAR_TX;
@@ -5167,13 +5167,21 @@ void wallet2::plan_decoy_batches_for_sources( size_t fake_outputs_count_, const 
     WLT_THROW_IF_FALSE_WALLET_INT_ERR_EX(it != m_transfers.end(), "internal error: idx " << tr_idx << " not found in m_transfers");
     const transfer_details& td = it->second;
 
-    const size_t target_outputs = this->is_auditable()
+    size_t target_outputs = this->is_auditable()
       ? 0
       : (td.is_zc() ? m_core_runtime_config.hf4_minimum_mixins : fake_outputs_count_);
 
+    if (use_all_decoys_if_found_less_than_required && !td.is_zc() && target_outputs > 0)
+    {
+      uint8_t mix_attr = CURRENCY_TO_KEY_OUT_RELAXED;
+      // if td mix_attr == FORCED_NO_MIX then 0 outs forced
+      if (get_mix_attr_from_tx_out_v(td.m_ptx_wallet_info->m_tx.vout[td.m_internal_output_index], mix_attr) && mix_attr == CURRENCY_TO_KEY_OUT_FORCED_NO_MIX)
+        target_outputs = 0;
+    }
+
     const bool needs_decoys = target_outputs > 0;
     size_t batch_idx = SIZE_MAX;
-    const bool use_bare_candidates = needs_decoys && !td.is_zc() && bare_candidates_enabled;
+    const bool use_bare_candidates = needs_decoys && !td.is_zc();
 
     if (needs_decoys)
     {
@@ -5188,13 +5196,7 @@ void wallet2::plan_decoy_batches_for_sources( size_t fake_outputs_count_, const 
       }
       else
       {
-        const size_t overs = (target_outputs + 1);
-        const uint64_t preincluded_height = (td.is_zc() || td.m_ptx_wallet_info->m_block_height < hf4_height)
-          ? td.m_ptx_wallet_info->m_block_height
-          : hf4_height;
-        const uint64_t min_height = td.is_zc() ? hf4_height + 1 : 0;
-
-        append_heights_with_distribution(batch.heights, overs, preincluded_height, min_height, decoy_selection_generator::dist_kind::regular);
+        append_heights_with_distribution(batch.heights, target_outputs + 1, td.m_ptx_wallet_info->m_block_height, hf4_height + 1, decoy_selection_generator::dist_kind::regular);
       }
     }
 
@@ -7632,7 +7634,7 @@ bool wallet2::prepare_tx_sources(size_t fake_outputs_count_, bool use_all_decoys
   COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response resp4 = AUTO_VAL_INIT(resp4);
 
   std::vector<mix_input_plan> plans;
-  plan_decoy_batches_for_sources(fake_outputs_count_, selected_indices, hf4_height, !use_all_decoys_if_found_less_than_required, req4, plans);
+  plan_decoy_batches_for_sources(fake_outputs_count_, selected_indices, hf4_height, use_all_decoys_if_found_less_than_required, req4, plans);
 
 
   // if atleast one input wanted decoys - we make a single request
@@ -9267,8 +9269,18 @@ void wallet2::sweep_below(const crypto::public_key& asset_id, size_t fake_outs_c
     max_fake_outs_count = std::max(max_fake_outs_count, get_fake_outs_count_for_transfer(m_transfers.at(selected_transfers[i])));
 
   static const size_t estimated_bytes_per_input = 85;
+  constexpr auto estimate_max_inputs = [](uint64_t tx_blob_size_limit, size_t mixins) -> size_t
+  {
+    return static_cast<size_t>(tx_blob_size_limit / (estimated_bytes_per_input * (mixins + 1.5)));
+  };
+
+  // for example, min(256, floor(122799 / (85 * (15 + 1.5)))) gives 87 batches
+  constexpr uint64_t largest_tx_blob_size_limit = std::max(get_tx_pool_max_tx_blob_size(false, false), get_tx_pool_max_tx_blob_size(true, false));
+  static_assert(RPC_LIMIT_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4_BATCHES == std::min<size_t>(CURRENCY_TX_MAX_ALLOWED_INPUTS, estimate_max_inputs(largest_tx_blob_size_limit, CURRENCY_HF4_MANDATORY_DECOY_SET_SIZE)),
+    "v4 batch limit must match the default ZC sweep_below input limit");
+
   const uint64_t tx_blob_size_limit = get_tx_pool_max_tx_blob_size(is_in_hardfork_zone(ZANO_HARDFORK_06), false);
-  const size_t estimated_max_inputs = static_cast<size_t>(tx_blob_size_limit / (estimated_bytes_per_input * (max_fake_outs_count + 1.5))); // estimated number of maximum tx inputs under the tx size limit of tx pool
+  const size_t estimated_max_inputs = estimate_max_inputs(tx_blob_size_limit, max_fake_outs_count);  // estimated number of maximum tx inputs under the tx size limit of tx pool
   st_index_upper_boundary = std::min(st_index_upper_boundary, estimated_max_inputs);
 
   WLT_THROW_IF_FALSE_WALLET_EX_MES(st_index_upper_boundary >= minimum_inputs, error::tx_too_big,

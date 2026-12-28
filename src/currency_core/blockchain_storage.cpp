@@ -3514,20 +3514,12 @@ bool blockchain_storage::get_random_outs_for_amounts4(const COMMAND_RPC_GET_RAND
   std::optional<uint64_t> pos_height_limit;
   for(size_t i = 0; i < req.batches.size(); ++i)
   {
-    const bool zc_outs_only = (req.batches[i].input_amount == 0);
-
-    std::unordered_set<uint64_t> seen_heights;
-    std::unordered_set<uint64_t> picked_heights;
-    seen_heights.reserve(req.batches[i].heights.size());
-    picked_heights.reserve(req.batches[i].heights.size());
-
     res.blocks_batches.emplace_back();
     auto& out_blocks = res.blocks_batches.back().blocks;
-    out_blocks.reserve(req.batches[i].heights.size());
-
+    
     // bare variant of selection
     const auto& batch = req.batches[i];
-    if (!batch.global_offsets.empty() || batch.ring_size != 0)
+    if (batch.input_amount != 0 || !batch.global_offsets.empty() || batch.ring_size != 0)
     {
       if (req.look_up_strategy == LOOK_UP_STRATEGY_POS_COINBASE && !pos_height_limit)
       {
@@ -3543,17 +3535,24 @@ bool blockchain_storage::get_random_outs_for_amounts4(const COMMAND_RPC_GET_RAND
       continue;
     }
 
+    std::unordered_set<uint64_t> seen_heights;
+    std::unordered_set<uint64_t> picked_heights;
+    seen_heights.reserve(batch.heights.size());
+    picked_heights.reserve(batch.heights.size());
+    out_blocks.reserve(batch.heights.size());
+    
+    // zc only part, by block heights
     auto search_pass = [&](const std::string& strategy)
     {
       ++total_passes;
       seen_heights.clear();
-      for (uint64_t seed_height_original : req.batches[i].heights)
+      for (uint64_t seed_height_original : batch.heights)
       {
         uint64_t seed_height = seed_height_original;
         if (seed_height > height_limit)
           seed_height = height_limit;
 
-        if (zc_outs_only && seed_height + MAX_SEARCH_DELTA_HEIGHT <= hf4_active_after_height)
+        if (seed_height + MAX_SEARCH_DELTA_HEIGHT <= hf4_active_after_height)
         {
           ++total_seeds_skipped_pre_hf4;
           continue;
@@ -3585,7 +3584,7 @@ bool blockchain_storage::get_random_outs_for_amounts4(const COMMAND_RPC_GET_RAND
           }
 
           // pre-HF4 filter
-          if (inside_range && zc_outs_only && candidate_height <= hf4_active_after_height)
+          if (inside_range && candidate_height <= hf4_active_after_height)
             inside_range = false;
 
           if (inside_range && candidate_height < m_db_blocks.size())
@@ -3597,7 +3596,7 @@ bool blockchain_storage::get_random_outs_for_amounts4(const COMMAND_RPC_GET_RAND
               if (is_block_fit_for_strategy(bei_ptr->bl, strategy))
               {
                 std::vector<COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry> oe;
-                collect_all_outs_in_block(req.batches[i].input_amount, *bei_ptr, oe);
+                collect_all_outs_in_block(0, *bei_ptr, oe); // 0 cuz zarcanum era
                 ++total_collects;
                 picked_heights.insert(candidate_height);
 
@@ -3628,14 +3627,14 @@ bool blockchain_storage::get_random_outs_for_amounts4(const COMMAND_RPC_GET_RAND
         }
 
         // early exit - enough found
-        if (out_blocks.size() >= req.batches[i].heights.size())
+        if (out_blocks.size() >= batch.heights.size())
         {
           break;
         }
       }
     };
 
-    const size_t requested_heights_count = req.batches[i].heights.size();
+    const size_t requested_heights_count = batch.heights.size();
     search_pass(req.look_up_strategy);
 
     if (out_blocks.size() < requested_heights_count && req.look_up_strategy != LOOK_UP_STRATEGY_REGULAR_TX)
