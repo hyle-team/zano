@@ -6187,6 +6187,7 @@ void wallet2::submit_hf_booster(uint64_t hf_id, uint64_t new_hf_height, const cr
     o.tx.extra.push_back(att); 
     LOG_PRINT_GREEN("HF booster update signed successfully", LOG_LEVEL_0);
   });
+  auto slh = epee::misc_utils::create_scope_leave_handler([&](){ m_events_dispatcher.UNSUBSCRIBE_EVENT<wie_construct_tx_on_onetime_key_created>(); });
 
   construct_tx_param ctp = get_default_construct_tx_param();
 
@@ -6197,8 +6198,6 @@ void wallet2::submit_hf_booster(uint64_t hf_id, uint64_t new_hf_height, const cr
   ctp.dsts.push_back(td);
 
   this->transfer(ctp, ft, true, nullptr);
-  m_events_dispatcher.UNSUBSCRIBE_EVENT<wie_construct_tx_on_onetime_key_created>();
-
 }
 //----------------------------------------------------------------------------------------------------
 void wallet2::request_alias_registration(currency::extra_alias_entry& ai, currency::transaction& res_tx, uint64_t fee, uint64_t reward, const crypto::secret_key& authority_key)

@@ -392,6 +392,8 @@ simple_wallet::simple_wallet()
   m_cmd_binder.set_handler("get_ionic_swap_proposal_info", boost::bind(&simple_wallet::get_ionic_swap_proposal_info, this, ph::_1), "get_ionic_swap_proposal_info <hex_encoded_raw_proposal.txt> - Extracts and display information from ionic_swap proposal raw data");
   m_cmd_binder.set_handler("accept_ionic_swap_proposal", boost::bind(&simple_wallet::accept_ionic_swap_proposal, this, ph::_1), "accept_ionic_swap_proposal <hex_encoded_raw_proposal.txt> - Accept ionic_swap proposal and generates exchange transaction");
 
+  m_cmd_binder.set_handler("submit_hf_booster", boost::bind(&simple_wallet::submit_hf_booster, this, ph::_1), "submit_hf_booster <hardfork_id> <active_after_height> <maintainer_secret_key_file> - (maintainers only) Reschedule the hardfork");
+
   m_cmd_binder.set_handler("call_rpc", boost::bind(&simple_wallet::call_rpc, this, ph::_1), "call_rpc <json_rpc_method> <request_body_optional> - Invokes rpc request to the wallet");
   
 
@@ -2904,6 +2906,95 @@ bool simple_wallet::update_asset(const std::vector<std::string> &args)
     << "Emitted:      " << print_fixed_decimal_point(adb.current_supply, adb.decimal_point) << ENDL
     << "Max emission: " << print_fixed_decimal_point(adb.total_max_supply, adb.decimal_point) << ENDL
     ;
+
+  SIMPLE_WALLET_CATCH_TRY_ENTRY();
+  return true;
+}
+//----------------------------------------------------------------------------------------------------
+bool simple_wallet::submit_hf_booster(const std::vector<std::string>& args)
+{
+  CONFIRM_WITH_PASSWORD();
+  SIMPLE_WALLET_BEGIN_TRY_ENTRY();
+  if (!try_connect_to_daemon())
+    return true;
+  if (!check_whether_tx_send_possible())
+    return true;
+  if (args.size() != 3)
+  {
+    fail_msg_writer() << "invalid arguments count: " << args.size() << ", expected 3";
+    return true;
+  }
+  if (m_wallet->is_watch_only())
+  {
+    fail_msg_writer() << "not supported for watch-only wallets";
+    return true;
+  }
+
+  uint64_t hf_id = 0, active_after_height = 0;
+  if (!epee::string_tools::get_xtype_from_string(hf_id, args[0]) || !epee::string_tools::get_xtype_from_string(active_after_height, args[1]))
+  {
+    fail_msg_writer() << "Failed to parse hardfork id or height: " << args[0] << ", " << args[1];
+    return true;
+  }
+
+  m_wallet->refresh(); // gets the actual hardfork schedule from the daemon
+  const currency::core_runtime_config& crc = m_wallet->get_core_runtime_config();
+  if (hf_id < ZANO_HARDFORK_08 || hf_id > crc.hard_forks.last_supported_hardfork_id) // a booster for an unsupported hardfork stops all the nodes when it activates
+  {
+    fail_msg_writer() << "Hardfork " << hf_id << " can't be boosted, allowed only from " << ZANO_HARDFORK_08 << " till " << crc.hard_forks.last_supported_hardfork_id;
+    return true;
+  }
+
+  std::string err;
+  const uint64_t next_block_height = get_daemon_blockchain_height(err);
+  if (!err.empty())
+  {
+    fail_msg_writer() << "Failed to get blockchain height: " << err;
+    return true;
+  }
+  if (crc.is_hardfork_active_for_height(hf_id, next_block_height))
+  {
+    fail_msg_writer() << "Hardfork " << hf_id << " is already active";
+    return true;
+  }
+
+  const uint64_t blocks_to_get_mined = 20; // a booster mined closer than the minimal distance makes the block invalid
+  const uint64_t min_height = next_block_height + crc.minimal_distance_between_boost_and_hf + blocks_to_get_mined;
+  if (active_after_height < min_height || active_after_height >= CURRENCY_MAX_BLOCK_NUMBER)
+  {
+    fail_msg_writer() << "Wrong height: " << active_after_height << ", minimum: " << min_height;
+    return true;
+  }
+
+  std::string key_str;
+  crypto::secret_key maintainer_key{};
+  auto key_wiper = epee::misc_utils::create_scope_leave_handler([&]() { crypto::wipe(key_str.data(), key_str.size()); crypto::wipe(maintainer_key); });
+  if (!epee::file_io_utils::load_file_to_string(args[2], key_str))
+  {
+    fail_msg_writer() << "Failed to load maintainer key file: " << args[2];
+    return true;
+  }
+  boost::algorithm::trim(key_str);
+  crypto::public_key maintainer_pub_key{};
+  if (!epee::string_tools::parse_tpod_from_hex_string(key_str, maintainer_key) || !crypto::secret_key_to_public_key(maintainer_key, maintainer_pub_key))
+  {
+    fail_msg_writer() << "Invalid maintainer secret key in " << args[2];
+    return true;
+  }
+  if (maintainer_pub_key != crc.hf_maintainers_public_key)
+  {
+    fail_msg_writer() << "Maintainer key mismatch, public key: " << maintainer_pub_key << ", expected by this build: " << crc.hf_maintainers_public_key;
+    return true;
+  }
+
+  const uint64_t old_height = crc.hard_forks.get_height_the_hardfork_active_after(hf_id);
+  currency::finalized_tx ft{};
+  m_wallet->submit_hf_booster(hf_id, active_after_height, maintainer_key, ft);
+
+  success_msg_writer(true)
+    << "Hardfork " << hf_id << " booster sent in tx " << get_transaction_hash(ft.tx) << " (unconfirmed) : " << ENDL
+    << "Active after height: " << active_after_height << " (was: " << old_height << ")" << ENDL
+    << "Must be mined up to: " << active_after_height - crc.minimal_distance_between_boost_and_hf - 1 << ENDL;
 
   SIMPLE_WALLET_CATCH_TRY_ENTRY();
   return true;
