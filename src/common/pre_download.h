@@ -49,7 +49,9 @@ namespace tools
     pre_download_entry pre_download = dbbs.get_engine_type() == db::db_lmdb ? (non_pruning_mode_enabled ? c_pre_download_lmdb_unpruned : c_pre_download_lmdb) : (non_pruning_mode_enabled ? c_pre_download_mdbx_unpruned : c_pre_download_mdbx);
     
     // override pre-download link if necessary
-    std::string url = pre_download.url;
+    std::string url;
+    if (pre_download.url)
+      url = pre_download.url;
     if (command_line::has_arg(vm, command_line::arg_predownload_link))
       url = command_line::get_arg(vm, command_line::arg_predownload_link);
 
