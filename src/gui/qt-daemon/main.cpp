@@ -5,19 +5,41 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <QApplication>
+#include <boost/algorithm/string/predicate.hpp>
 #include "application/mainwindow.h"
 #include "qdebug.h"
+#include <string_view>
 #include <thread>
 #include <math.h>
 //#include "qtlogger.h"
 #include "include_base_utils.h"
+#include "common/command_line.h"
 #include "currency_core/currency_config.h"
 #ifdef Q_OS_DARWIN
 #include "application/urleventfilter.h"
 #endif
 
+static bool has_deeplink_argument(int argc, const char* const argv[])
+{
+  const std::string full_deeplink_option = std::string("--") + command_line::arg_deeplink.name;
+  for (int i = 1; i < argc; ++i)
+  {
+    const std::string_view arg(argv[i]);
+    const auto option_name = arg.substr(0, arg.find('='));
+    if (option_name.size() > 2 && boost::starts_with(full_deeplink_option, option_name))
+      return true;
+  }
+  return false;
+}
+
 int main(int argc, char *argv[])
 {
+  if (argc > 2 && has_deeplink_argument(argc, argv))
+  {
+    std::cerr << "--" << command_line::arg_deeplink.name << " must be the only command-line argument" << std::endl;
+    return 1;
+  }
+
 //#if defined(ARCH_CPU_X86_64) && _MSC_VER <= 1800
        // VS2013's CRT only checks the existence of FMA3 instructions, not the
        // enabled-ness of them at the OS level (this is fixed in VS2015). We force
