@@ -5294,6 +5294,114 @@ namespace
   }
 }
 
+wallet_rpc_sweep_below_decoy_limits::wallet_rpc_sweep_below_decoy_limits()
+{
+  REGISTER_CALLBACK_METHOD(wallet_rpc_sweep_below_decoy_limits, c1);
+}
+
+bool wallet_rpc_sweep_below_decoy_limits::generate(std::vector<test_event_entry>& events) const
+{
+  m_accounts.resize(TOTAL_ACCS_COUNT);
+  const uint64_t ts = test_core_time::get_time();
+  for (const size_t index : {MINER_ACC_IDX, ALICE_ACC_IDX, BOB_ACC_IDX})
+  {
+    m_accounts[index].generate();
+    m_accounts[index].set_createtime(ts);
+  }
+
+  const auto& miner = m_accounts[MINER_ACC_IDX];
+  MAKE_GENESIS_BLOCK(events, blk_0, miner, ts);
+  DO_CALLBACK(events, "configure_core");
+  set_hard_fork_heights_to_generator(generator);
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_0r, blk_0, miner, 3 * CURRENCY_MINED_MONEY_UNLOCK_WINDOW);
+  DO_CALLBACK(events, "c1");
+  return true;
+}
+
+bool wallet_rpc_sweep_below_decoy_limits::c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
+{
+  constexpr size_t decoy_count = 15;
+  // Keep the historical default independent of the production estimate and limit.
+  constexpr size_t expected_batches = 87;
+  constexpr uint64_t output_amount = 2 * TESTS_DEFAULT_FEE;
+  constexpr size_t funding_count = 5;
+  constexpr size_t outputs_per_funding = 18;
+  const auto& miner_address = m_accounts[MINER_ACC_IDX].get_public_address();
+  const auto& alice_address = m_accounts[ALICE_ACC_IDX].get_public_address();
+  auto miner_wallet = init_playtime_test_wallet(events, c, MINER_ACC_IDX);
+  for (size_t i = 0; i < funding_count; ++i)
+  {
+    miner_wallet->refresh();
+    auto funding = miner_wallet->get_default_construct_tx_param();
+    for (size_t j = 0; j < outputs_per_funding; ++j)
+      funding.dsts.emplace_back(output_amount, alice_address, native_coin_asset_id);
+    transaction funding_tx{};
+    miner_wallet->transfer(funding, funding_tx, false);
+    CHECK_AND_ASSERT_MES(mine_next_pow_block_in_playtime_with_given_txs(miner_address, c, {funding_tx}), false, "failed to confirm funding");
+  }
+  CHECK_AND_ASSERT_MES(mine_next_pow_blocks_in_playtime(miner_address, c, CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 1), false, "failed to mature inputs");
+
+  auto& bcs = c.get_blockchain_storage();
+  auto config = bcs.get_core_runtime_config();
+  config.hf4_minimum_mixins = decoy_count;
+  bcs.set_core_runtime_config(config);
+  auto alice_wallet = init_playtime_test_wallet(events, c, ALICE_ACC_IDX);
+  alice_wallet->refresh();
+
+  tools::wallet_rpc_server alice_rpc(alice_wallet);
+  tools::wallet_public::COMMAND_SWEEP_BELOW::request req{};
+  req.mixin = decoy_count;
+  req.address = m_accounts[BOB_ACC_IDX].get_public_address_str();
+  req.amount = output_amount + 1;
+  req.fee = TESTS_DEFAULT_FEE;
+  tools::wallet_public::COMMAND_SWEEP_BELOW::response res{};
+  auto original_proxy = alice_wallet->get_core_proxy();
+  auto capture_proxy = std::make_shared<sweep_below_v4_request_capture_proxy>(original_proxy);
+  alice_wallet->set_core_proxy(capture_proxy);
+  const int code = call_sweep_below(alice_rpc, req, res);
+  alice_wallet->set_core_proxy(original_proxy);
+
+  const auto& v4_request = capture_proxy->m_v4_request;
+  const auto& v4_response = capture_proxy->m_v4_response;
+  CHECK_AND_ASSERT_EQ(v4_request.batches.size(), expected_batches);
+  for (const auto& batch : v4_request.batches)
+  {
+    CHECK_AND_ASSERT_EQ(batch.input_amount, 0);
+    CHECK_AND_ASSERT_EQ(batch.heights.size(), decoy_count + 1);
+    CHECK_AND_ASSERT_MES(batch.global_offsets.empty(), false, "ZC input used bare candidates");
+  }
+  CHECK_AND_ASSERT_EQ(v4_response.status, std::string(API_RETURN_CODE_OK));
+  CHECK_AND_ASSERT_EQ(v4_response.blocks_batches.size(), expected_batches);
+  CHECK_AND_ASSERT_MES(code == 0, false, "default sweep failed, code=" << code);
+  CHECK_AND_ASSERT_EQ(res.outs_total, funding_count * outputs_per_funding);
+  CHECK_AND_ASSERT_EQ(res.outs_swept, expected_batches);
+  std::list<transaction> pool_txs;
+  CHECK_AND_ASSERT_MES(c.get_pool_transactions(pool_txs) && pool_txs.size() == 1, false, "expected one accepted sweep transaction");
+  CHECK_AND_ASSERT_EQ(pool_txs.front().vin.size(), expected_batches);
+  CHECK_AND_ASSERT_MES(check_mixin_value_for_each_input(decoy_count, get_transaction_hash(pool_txs.front()), c), false, "unexpected sweep ring size");
+
+  const auto rejected_by_limit = [&](const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& request)
+  {
+    COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response response{};
+    return original_proxy->call_COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4(request, response) && response.status == API_RETURN_CODE_ARG_OUT_OF_LIMITS;
+  };
+
+  // Move one height to a separate batch to exceed only the batch limit.
+  auto above_batch_limit = v4_request;
+  const uint64_t height = above_batch_limit.batches.back().heights.back();
+  above_batch_limit.batches.back().heights.pop_back();
+  COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request_batch extra_batch{};
+  extra_batch.heights.push_back(height);
+  above_batch_limit.batches.push_back(std::move(extra_batch));
+  CHECK_AND_ASSERT_MES(rejected_by_limit(above_batch_limit), false, "the daemon accepted one batch above the limit");
+
+  // Add one height to an existing batch to exceed only the aggregate item limit.
+  auto above_item_limit = v4_request;
+  above_item_limit.batches.back().heights.push_back(height);
+  CHECK_AND_ASSERT_MES(rejected_by_limit(above_item_limit), false, "the daemon accepted one item above the limit");
+  return true;
+}
+
 bool wallet_rpc_sweep_below::c1(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events)
 {
   bool r = false;

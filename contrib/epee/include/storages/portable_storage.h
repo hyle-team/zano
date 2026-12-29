@@ -29,6 +29,8 @@
 #pragma once 
 
 #include <boost/mpl/contains.hpp>
+#include <initializer_list>
+#include <stdexcept>
 #include "misc_language.h"
 #include "portable_storage_base.h"
 #include "portable_storage_to_bin.h"
@@ -93,6 +95,21 @@ namespace epee
       bool      load_from_json(const std::string& source);
       void      set_entry_description(hsection hparent_section, const std::string& name, const std::string& description) {}
 
+      void record_skipped_json_field(const std::string& name, hsection hparent_section)
+      {
+        if (!hparent_section) hparent_section = &m_root;
+        hparent_section->m_skipped_json_fields.push_front(name);
+      }
+
+      void reject_skipped_json_fields(hsection hparent_section, std::initializer_list<const char*> names) const
+      {
+        const auto& sec = hparent_section ? *hparent_section : m_root;
+        for (const auto& field : sec.m_skipped_json_fields)
+          for (const char* name : names)
+            if (field == name)
+              throw std::runtime_error("Unexpected null or empty array for field " + field);
+      }
+
       template<typename cb_t>
       bool enum_entries(hsection hparent_section, cb_t cb);
     protected:
@@ -131,6 +148,7 @@ namespace epee
     bool portable_storage_base<t_section>::load_from_json(const std::string& source)
     {
       TRY_ENTRY();
+      m_root.m_skipped_json_fields.clear();
       return json::load_from_json(source, *this);
       CATCH_ENTRY("portable_storage_base<t_section>::load_from_json", false)
     }
@@ -167,6 +185,7 @@ namespace epee
     bool portable_storage_base<t_section>::load_from_binary(const binarybuffer& source, const portable_storage_limits& limits)
     {
       m_root.m_entries.clear();
+      m_root.m_skipped_json_fields.clear();
 
       if (source.size() > limits.max_serialized_size)
       {

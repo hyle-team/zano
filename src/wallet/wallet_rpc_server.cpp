@@ -438,10 +438,24 @@ namespace tools
     WALLET_RPC_CATCH_TRY_ENTRY();
   }
   //------------------------------------------------------------------------------------------------------------------------------
+  template<class Request>
+  static bool get_rpc_seed_password(const Request& req, std::string& password, epee::json_rpc::error& er)
+  {
+    password = req.seed_password;
+    if (apply_base64_seed_password(req.seed_password_base64, password))
+      return true;
+    er.code = WALLET_RPC_ERROR_CODE_WRONG_ARGUMENT;
+    er.message = "Invalid seed_password_base64";
+    return false;
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
   bool wallet_rpc_server::on_getwallet_restore_info(const wallet_public::COMMAND_RPC_GET_WALLET_RESTORE_INFO::request& req, wallet_public::COMMAND_RPC_GET_WALLET_RESTORE_INFO::response& res, epee::json_rpc::error& er, connection_context& cntx)
   {
     WALLET_RPC_BEGIN_TRY_ENTRY();
-    res.seed_phrase = w.get_wallet()->get_account().get_seed_phrase(req.seed_password);
+    std::string seed_password;
+    if (!get_rpc_seed_password(req, seed_password, er))
+      return false;
+    res.seed_phrase = w.get_wallet()->get_account().get_seed_phrase(seed_password);
     w.get_wallet()->get_account().get_secret_derivation(res.derivation_secret, res.is_auditable, res.creation_timestamp);
     
     return true;
@@ -451,7 +465,10 @@ namespace tools
   bool wallet_rpc_server::on_get_seed_phrase_info(const wallet_public::COMMAND_RPC_GET_SEED_PHRASE_INFO::request& req, wallet_public::COMMAND_RPC_GET_SEED_PHRASE_INFO::response& res, epee::json_rpc::error& er, connection_context& cntx)
   {
     WALLET_RPC_BEGIN_TRY_ENTRY();
-    tools::get_seed_phrase_info(req.seed_phrase, req.seed_password, res);
+    std::string seed_password;
+    if (!get_rpc_seed_password(req, seed_password, er))
+      return false;
+    tools::get_seed_phrase_info(req.seed_phrase, seed_password, res);
     return true;
     WALLET_RPC_CATCH_TRY_ENTRY();
   }

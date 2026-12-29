@@ -234,14 +234,13 @@ public:
   };
 
 
-  struct request_get_smart_wallet_info
+  struct request_get_smart_wallet_info : public tools::wallet_public::wallet_restore_info_param
   {
     uint64_t wallet_id;
-    std::string seed_password;
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(wallet_id)
-      KV_SERIALIZE(seed_password)
+      KV_CHAIN_BASE(tools::wallet_public::wallet_restore_info_param)
     END_KV_SERIALIZE_MAP()
   };
 
@@ -380,9 +379,13 @@ public:
     std::string path;
     uint64_t txs_to_return;
     bool exclude_mining_txs;
+    std::optional<std::string> pass_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass", "pass_base64"});
       KV_SERIALIZE(pass)
+      KV_SERIALIZE(pass_base64)
       KV_SERIALIZE(path)
       KV_SERIALIZE(txs_to_return)
       KV_SERIALIZE(exclude_mining_txs)
@@ -421,8 +424,10 @@ public:
     std::string pass;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass"});
       KV_SERIALIZE(wallet_id)
-      KV_SERIALIZE(pass)
+      KV_SERIALIZE_BLOB_AS_BASE64_STRING(pass)
     END_KV_SERIALIZE_MAP()
   };
 
@@ -433,11 +438,17 @@ public:
     std::string seed_pass;
     std::string path;
     std::string seed_phrase;
+    std::optional<std::string> pass_base64 = std::nullopt;
+    std::optional<std::string> seed_pass_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass", "pass_base64", "seed_pass", "seed_pass_base64"});
       KV_SERIALIZE(pass)
+      KV_SERIALIZE(pass_base64)
       KV_SERIALIZE(path)
       KV_SERIALIZE(seed_pass)
+      KV_SERIALIZE(seed_pass_base64)
       KV_SERIALIZE(seed_phrase)
     END_KV_SERIALIZE_MAP()
   };
@@ -449,10 +460,14 @@ public:
     std::string secret_derivation;
     bool is_auditable = false;
     uint64_t creation_timestamp;
+    std::optional<std::string> pass_base64 = std::nullopt;
 
 
     BEGIN_KV_SERIALIZE_MAP()
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass", "pass_base64"});
       KV_SERIALIZE(pass)
+      KV_SERIALIZE(pass_base64)
       KV_SERIALIZE(path)
       KV_SERIALIZE_BLOB_AS_HEX_STRING(secret_derivation)
       KV_SERIALIZE(is_auditable)
@@ -475,6 +490,7 @@ public:
     uint64_t wallet_file_size;
     std::string name;
     std::string pass;
+    std::optional<std::string> pass_base64 = std::nullopt;
 
     BEGIN_KV_SERIALIZE_MAP()
       KV_SERIALIZE(wallet_id)
@@ -490,6 +506,7 @@ public:
       KV_SERIALIZE(wallet_file_size)
       KV_SERIALIZE(name)
       KV_SERIALIZE(pass)
+      KV_SERIALIZE(pass_base64)
     END_KV_SERIALIZE_MAP()
   };
 
@@ -549,7 +566,9 @@ public:
     std::string pass;
 
     BEGIN_KV_SERIALIZE_MAP()
-      KV_SERIALIZE(pass)
+      if constexpr (!is_store)
+        stg.reject_skipped_json_fields(hparent_section, {"pass"});
+      KV_SERIALIZE_BLOB_AS_BASE64_STRING(pass)
     END_KV_SERIALIZE_MAP()
   };
 

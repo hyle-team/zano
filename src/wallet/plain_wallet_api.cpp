@@ -275,18 +275,13 @@ namespace plain_wallet
     const host_options host_opt = get_set_host_options();
     if (host_opt.init_logs)
       initialize_logs(log_level);
-    std::string argss_1 = std::string("--remote-node=") + ip + ":" + port;
-    std::string argss_2 = std::string("--disable-logs-init");
-    std::string argss_3 = std::string("--data-dir=") + host_opt.data_dir;
-    char * args[5];
-    int args_count = 0;
-    static const char* arg0_stub = "stub";
-    args[args_count++] = const_cast<char*>(arg0_stub);
-    args[args_count++] = const_cast<char*>(argss_1.c_str());
-    args[args_count++] = const_cast<char*>(argss_2.c_str());
+    char stub[] = "stub";
+    char disable_logs_init[] = "--disable-logs-init";
+    std::string data_dir_arg = std::string("--data-dir=") + host_opt.data_dir;
+    char* args[] = {stub, disable_logs_init, nullptr, nullptr};
+    int args_count = 2;
     if (!host_opt.data_dir.empty())
-      args[args_count++] = const_cast<char*>(argss_3.c_str());
-    args[args_count] = nullptr;
+      args[args_count++] = data_dir_arg.data();
     if (host_opt.daemon_http_transport_factory)
     {
       ptr->gwm.set_daemon_http_transport_factory(host_opt.daemon_http_transport_factory);
@@ -297,6 +292,9 @@ namespace plain_wallet
     if (host_opt.wallet_worker_idle_time_ms != 0)
       ptr->gwm.set_wallet_worker_idle_time(host_opt.wallet_worker_idle_time_ms);
     ptr->gwm.set_assets_whitelist_download(host_opt.assets_whitelist_download);
+
+    const std::string daemon_address = ip + ":" + port;
+    ptr->gwm.set_remote_node_url(daemon_address);
     std::string command_line_fail_details;
     if (!(ptr->gwm.init_command_line(args_count, args, command_line_fail_details) && ptr->gwm.init(nullptr)))
     {
@@ -316,7 +314,7 @@ namespace plain_wallet
       ptr->postponed_main_worked_started = true;
     }
 
-    ptr->m_common_daemon_proxy.set_connection_addr(ip + ":" + port);
+    ptr->m_common_daemon_proxy.set_connection_addr(daemon_address);
 
     LOG_PRINT_L0("[INIT PLAIN_WALLET_INSTANCE] Ver:" << PROJECT_VERSION_LONG << "(" << BUILD_TYPE << ")" << ENDL << "Working dir: " << working_dir << ENDL << "URL: " << ip << ",  port: " << port);
 
@@ -631,6 +629,8 @@ namespace plain_wallet
     GET_INSTANCE_PTR(inst_ptr);
     epee::json_rpc::response<std::list<view::open_wallet_response>, epee::json_rpc::dummy_error> ok_response = AUTO_VAL_INIT(ok_response);
     inst_ptr->gwm.get_opened_wallets(ok_response.result);
+    for (auto& wallet : ok_response.result)
+      wallet.pass_base64 = epee::string_encoding::base64_encode(wallet.pass);
     return sanitized_store_to_json(ok_response);
     PLAIN_WALLET_CATCH();
   }
@@ -819,7 +819,8 @@ namespace plain_wallet
       else if (method_name == "open")
       {
         view::open_wallet_request owr = AUTO_VAL_INIT(owr);
-        if (!epee::serialization::load_t_from_json(owr, params))
+        if (!epee::serialization::load_t_from_json(owr, params) ||
+            !tools::apply_base64_password(owr.pass_base64, owr.pass))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
@@ -833,7 +834,9 @@ namespace plain_wallet
       else if (method_name == "restore")
       {
         view::restore_wallet_request rwr = AUTO_VAL_INIT(rwr);
-        if (!epee::serialization::load_t_from_json(rwr, params))
+        if (!epee::serialization::load_t_from_json(rwr, params) ||
+            !tools::apply_base64_password(rwr.pass_base64, rwr.pass) ||
+            !tools::apply_base64_password(rwr.seed_pass_base64, rwr.seed_pass))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
@@ -847,7 +850,8 @@ namespace plain_wallet
       else if (method_name == "restore_from_derivations")
       {
         view::restore_wallet_from_derivation_request rwr = AUTO_VAL_INIT(rwr);
-        if (!epee::serialization::load_t_from_json(rwr, params))
+        if (!epee::serialization::load_t_from_json(rwr, params) ||
+            !tools::apply_base64_password(rwr.pass_base64, rwr.pass))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";
@@ -861,7 +865,8 @@ namespace plain_wallet
       else if (method_name == "get_seed_phrase_info")
       {
         view::seed_info_param sip = AUTO_VAL_INIT(sip);
-        if (!epee::serialization::load_t_from_json(sip, params))
+        if (!epee::serialization::load_t_from_json(sip, params) ||
+            !tools::apply_base64_seed_password(sip.seed_password_base64, sip.seed_password))
         {
           view::api_response ar = AUTO_VAL_INIT(ar);
           ar.error_code = "Wrong parameter";

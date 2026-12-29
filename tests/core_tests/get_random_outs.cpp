@@ -487,7 +487,7 @@ bool decoy_set_oob_on_multisig_out::c1(currency::core& c, size_t ev_index, const
     batch.heights.push_back(ms_tx_height);
     req.batches.push_back(batch);
     COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response resp = AUTO_VAL_INIT(resp);
-    c.get_blockchain_storage().get_random_outs_for_amounts4(req, resp);
+    CHECK_AND_ASSERT_MES(!c.get_blockchain_storage().get_random_outs_for_amounts4(req, resp), false, "get_random_outs_for_amounts4 accepted a bare amount with heights");
   }
   catch (const std::out_of_range& e)
   {

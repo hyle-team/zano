@@ -81,6 +81,26 @@ namespace tools
     return true;
   }
 
+  inline bool apply_base64_password(const std::optional<std::string>& encoded, std::string& password)
+  {
+    if (!encoded)
+      return true;
+
+    std::string decoded = epee::string_encoding::base64_decode(*encoded);
+    if (epee::string_encoding::base64_encode(decoded) != *encoded)
+      return false;
+    password = std::move(decoded);
+    return true;
+  }
+
+  inline bool apply_base64_seed_password(const std::optional<std::string>& encoded, std::string& password)
+  {
+    // empty Base64 field must not silently disable seed protection
+    if (encoded && encoded->empty() && !password.empty())
+      return false;
+    return apply_base64_password(encoded, password);
+  }
+
   inline std::string get_seed_phrase_info(const std::string& seed_phrase, const std::string& seed_password, view::seed_phrase_info& result)
   {
     //cut the last timestamp word from restore_dats
