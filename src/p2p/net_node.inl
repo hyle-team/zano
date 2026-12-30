@@ -751,6 +751,7 @@ namespace nodetool
       if(!handle_maintainers_entry(rsp.maintrs_entry))
       {
         LOG_ERROR_CCONTEXT("COMMAND_HANDSHAKE Failed, wrong maintainers entry!, closing connection.");
+        drop_connection(context);
         return;
       }
 
@@ -759,6 +760,7 @@ namespace nodetool
         LOG_ERROR_CCONTEXT("COMMAND_TIMED_SYNC: failed to handle_remote_peerlist(...), closing connection.");
         m_net_server.get_config_object().close(context.m_connection_id );
         add_ip_fail(context.m_remote_ip);
+        return;
       }
       if(!context.m_is_income)
         m_peerlist.set_peer_just_seen(context.peer_id, context.m_remote_ip, context.m_remote_port);
@@ -1530,6 +1532,7 @@ namespace nodetool
     if(!handle_maintainers_entry(arg.maintrs_entry))
     {
       LOG_ERROR_CCONTEXT("COMMAND_HANDSHAKE Failed, wrong maintainers entry!, closing connection.");
+      drop_connection(context);
       return 1;
     }
 
@@ -1594,6 +1597,7 @@ namespace nodetool
     if(!handle_maintainers_entry(arg.maintrs_entry))
     {
       LOG_ERROR_CCONTEXT("COMMAND_HANDSHAKE Failed, wrong maintainers entry!, closing connection.");
+      drop_connection(context);
       return 1;
     }
 
