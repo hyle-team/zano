@@ -38,6 +38,7 @@ namespace net_utils
 {
 	namespace http
 	{
+		inline constexpr size_t max_decoded_response_body_size = 256 * 1024 * 1024; //256mb
 
 		enum http_method{
 			http_method_get,
