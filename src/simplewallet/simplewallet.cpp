@@ -392,7 +392,7 @@ simple_wallet::simple_wallet()
   m_cmd_binder.set_handler("get_ionic_swap_proposal_info", boost::bind(&simple_wallet::get_ionic_swap_proposal_info, this, ph::_1), "get_ionic_swap_proposal_info <hex_encoded_raw_proposal.txt> - Extracts and display information from ionic_swap proposal raw data");
   m_cmd_binder.set_handler("accept_ionic_swap_proposal", boost::bind(&simple_wallet::accept_ionic_swap_proposal, this, ph::_1), "accept_ionic_swap_proposal <hex_encoded_raw_proposal.txt> - Accept ionic_swap proposal and generates exchange transaction");
 
-  m_cmd_binder.set_handler("submit_hf_booster", boost::bind(&simple_wallet::submit_hf_booster, this, ph::_1), "submit_hf_booster <hardfork_id> <active_after_height> <maintainer_secret_key_file> - (maintainers only) Reschedule the hardfork");
+  m_cmd_binder.set_handler("submit_hf_booster", boost::bind(&simple_wallet::submit_hf_booster, this, ph::_1), "submit_hf_booster <hardfork_id> <active_after_height> <maintainer_secret_key_file> [force] - (maintainers only) Reschedule the hardfork. force: send even if the nodes are going to reject it (for tests, costs each mining node a block)");
 
   m_cmd_binder.set_handler("call_rpc", boost::bind(&simple_wallet::call_rpc, this, ph::_1), "call_rpc <json_rpc_method> <request_body_optional> - Invokes rpc request to the wallet");
   
@@ -2919,9 +2919,10 @@ bool simple_wallet::submit_hf_booster(const std::vector<std::string>& args)
     return true;
   if (!check_whether_tx_send_possible())
     return true;
-  if (args.size() != 3)
+  const bool force = args.size() == 4 && args[3] == "force";
+  if (args.size() != 3 && !force)
   {
-    fail_msg_writer() << "invalid arguments count: " << args.size() << ", expected 3";
+    fail_msg_writer() << "invalid arguments, expected: <hardfork_id> <active_after_height> <maintainer_secret_key_file> [force]";
     return true;
   }
   if (m_wallet->is_watch_only())
@@ -2952,7 +2953,7 @@ bool simple_wallet::submit_hf_booster(const std::vector<std::string>& args)
     fail_msg_writer() << "Failed to get blockchain height: " << err;
     return true;
   }
-  if (crc.is_hardfork_active_for_height(hf_id, next_block_height))
+  if (!force && crc.is_hardfork_active_for_height(hf_id, next_block_height))
   {
     fail_msg_writer() << "Hardfork " << hf_id << " is already active";
     return true;
@@ -2960,7 +2961,7 @@ bool simple_wallet::submit_hf_booster(const std::vector<std::string>& args)
 
   const uint64_t blocks_to_get_mined = 20; // a booster mined closer than the minimal distance makes the block invalid
   const uint64_t min_height = next_block_height + crc.minimal_distance_between_boost_and_hf + blocks_to_get_mined;
-  if (active_after_height < min_height || active_after_height >= CURRENCY_MAX_BLOCK_NUMBER)
+  if ((!force && active_after_height < min_height) || active_after_height >= CURRENCY_MAX_BLOCK_NUMBER)
   {
     fail_msg_writer() << "Wrong height: " << active_after_height << ", minimum: " << min_height;
     return true;
