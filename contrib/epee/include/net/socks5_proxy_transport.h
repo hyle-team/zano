@@ -167,9 +167,9 @@ public:
     // here we have established a tunnel to dest_host:dest_port
     if constexpr (is_ssl)
     {
-      this->set_domain(dest_host);
       try 
       {
+        this->set_domain(dest_host);
         this->do_handshake();
       }
       catch (const std::exception& e) 

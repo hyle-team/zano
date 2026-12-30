@@ -20,10 +20,17 @@ namespace tools
 {
   bool default_http_core_proxy::set_connection_addr(const std::string& url)
   {
+    CRITICAL_REGION_LOCAL(m_lock);
     if (m_daemon_address != url)
     {
+      if (m_transport_bound_to_daemon)
+      {
+        m_http_client.set_custom_client({});
+        m_transport_bound_to_daemon = false;
+      }
+      else
+        m_http_client.disconnect();
       m_daemon_address = url;
-      m_http_client.disconnect();
       this->set_incompatible_server_flag(false);
     }
     return true;
@@ -240,8 +247,19 @@ namespace tools
   //------------------------------------------------------------------------------------------------------------------------------
   void default_http_core_proxy::set_http_transport(std::shared_ptr<epee::net_utils::http::i_http_client> ptransport)
   {
+    set_http_transport(std::move(ptransport), {});
+  }
+  //------------------------------------------------------------------------------------------------------------------------------
+  void default_http_core_proxy::set_http_transport(std::shared_ptr<epee::net_utils::http::i_http_client> ptransport, std::string daemon_address)
+  {
     CRITICAL_REGION_LOCAL(m_lock);
-    m_http_client.set_custom_client(ptransport);
+    m_transport_bound_to_daemon = ptransport && !daemon_address.empty();
+    m_http_client.set_custom_client(std::move(ptransport));
+    if (m_transport_bound_to_daemon)
+    {
+      m_daemon_address = std::move(daemon_address);
+      set_incompatible_server_flag(false);
+    }
   }
   //------------------------------------------------------------------------------------------------------------------------------
   void default_http_core_proxy::set_connectivity(unsigned int connection_timeout, size_t repeats_count)
