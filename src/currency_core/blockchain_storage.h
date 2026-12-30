@@ -45,9 +45,9 @@
 #include "common/variant_helper.h"
 
 
-MARK_AS_POD_C11(crypto::key_image);
+//MARK_AS_POD_C11(crypto::key_image);
 typedef std::pair<crypto::hash, uint64_t> macro_alias_1;
-MARK_AS_POD_C11(macro_alias_1);
+//MARK_AS_POD_C11(macro_alias_1);
 
 #undef LOG_DEFAULT_CHANNEL 
 #define LOG_DEFAULT_CHANNEL "core"
@@ -121,6 +121,7 @@ namespace currency
       
       //TODO: move this to suitable place or remove it all
       std::atomic<bool> epic_failure_happend;
+      std::atomic<uint64_t> unsupported_hardfork_id = 0;  // 0: none
       tools::db::stat_info si;
     };
 
@@ -191,7 +192,25 @@ namespace currency
       
       //transactions associated with the block
       transactions_map onboard_transactions;
+
+      // asset IDs from all register operations
+      std::vector<crypto::public_key> registered_asset_ids;
     };
+
+
+    // this structure should be used to store all information associated with currently validating transaction in 
+    // blockchain storage, rather than dragging all countless paramaters through the all functions 
+    struct transaction_verification_context
+    {
+      bool has_gw_ins = false;
+      bool has_gw_outs = false;
+      bool has_non_gw_ins = false;
+      uint64_t nonce        = 0;
+      gateway_address_id_type gw_input_addr = { };
+    };
+
+
+
     typedef std::unordered_map<crypto::hash, alt_block_extended_info> alt_chain_container;
     typedef std::vector<alt_chain_container::iterator> alt_chain_type; // alternative subchain, front -> mainchain(split point), back -> alternative head
 
@@ -312,7 +331,6 @@ namespace currency
     bool handle_get_objects(NOTIFY_REQUEST_GET_OBJECTS::request& arg, NOTIFY_RESPONSE_GET_OBJECTS::request& rsp)const;
     bool handle_get_objects(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::response& res)const;
     bool get_random_outs_for_amounts(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::response& res)const;
-    bool get_random_outs_for_amounts3(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::response& res)const;
     bool get_random_outs_for_amounts4(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request& req, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response& res)const;
     bool get_backward_blocks_sizes(size_t from_height, std::vector<size_t>& sz, size_t count)const;
     bool get_tx_outputs_gindexs(const crypto::hash& tx_id, std::vector<uint64_t>& indexs)const;
@@ -331,7 +349,7 @@ namespace currency
     bool get_asset_history(const crypto::public_key& asset_id, std::list<asset_descriptor_operation>& result) const;
     bool get_asset_info(const crypto::public_key& asset_id, asset_descriptor_base& info)const;
     uint64_t get_assets_count() const;
-    uint64_t get_assets(uint64_t offset, uint64_t count, std::list<asset_descriptor_with_id>& assets) const;
+    bool get_assets(uint64_t offset, uint64_t count, const crypto::public_key* after, std::list<asset_descriptor_with_id>& assets) const;
     bool check_tx_input(const transaction& tx, size_t in_index, const txin_to_key& txin, const crypto::hash& tx_prefix_hash, uint64_t& max_related_block_height, uint64_t& source_max_unlock_time_for_pos_coinbase)const;
     bool check_tx_input(const transaction& tx, size_t in_index, const txin_multisig& txin, const crypto::hash& tx_prefix_hash, uint64_t& max_related_block_height)const;
     bool check_tx_input(const transaction& tx, size_t in_index, const txin_zc_input& zc_in, const crypto::hash& tx_prefix_hash, check_tx_inputs_context& ctic) const;
@@ -342,8 +360,9 @@ namespace currency
     bool check_ms_input(const transaction& tx, size_t in_index, const txin_multisig& txin, const crypto::hash& tx_prefix_hash, const transaction& source_tx, size_t out_n) const;
     bool validate_tx_for_hardfork_specific_terms_types_HF6(const transaction& tx, const crypto::hash& tx_id, uint64_t block_height) const;
     bool validate_tx_for_hardfork_specific_terms_types_HF4(const transaction& tx, const crypto::hash& tx_id, uint64_t block_height) const;
-    bool validate_tx_for_hardfork_specific_terms(const transaction& tx, const crypto::hash& tx_id, uint64_t block_height) const;
-    bool validate_tx_for_hardfork_specific_terms(const transaction& tx, const crypto::hash& tx_id) const;
+    bool validate_tx_for_hardfork_specific_terms(const transaction& tx, const crypto::hash& tx_id, uint64_t block_height, transaction_verification_context& tvc) const;
+    bool validate_tx_for_hardfork_specific_terms(const transaction& tx, const crypto::hash& tx_id, transaction_verification_context& tvc) const;
+    bool validate_tx_gw_asset_ids(const transaction& tx, uint64_t block_height, const alt_chain_type& alt_chain = alt_chain_type{}, const alt_block_extended_info* p_current_alt_block = nullptr) const;
     bool get_output_keys_for_input_with_checks(const transaction& tx, const txin_v& verified_input, std::vector<crypto::public_key>& output_keys, uint64_t& max_related_block_height, uint64_t& source_max_unlock_time_for_pos_coinbase, scan_for_keys_context& scan_context) const;
     bool get_output_keys_for_input_with_checks(const transaction& tx, const txin_v& verified_input, std::vector<crypto::public_key>& output_keys, uint64_t& max_related_block_height, uint64_t& source_max_unlock_time_for_pos_coinbase) const;
     bool check_input_signature(const transaction& tx, size_t in_index, const txin_to_key& txin, const crypto::hash& tx_prefix_hash, const std::vector<const crypto::public_key*>& output_keys_ptrs) const;
@@ -372,7 +391,7 @@ namespace currency
     i_core_event_handler* get_event_handler() const;
     uint64_t get_last_timestamps_check_window_median() const;
     uint64_t get_last_n_blocks_timestamps_median(size_t n) const;
-    bool prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae);
+    bool prevalidate_alias_info(const transaction& tx, const extra_alias_entry& eae, const crypto::hash& tx_id);
     bool calculate_block_reward_for_next_top_block(size_t next_block_cumulative_size, uint64_t& block_reward_without_fee) const;
     bool validate_miner_transaction(const transaction& miner_tx, uint64_t fee, uint64_t block_reward_without_fee) const;
     performnce_data& get_performnce_data()const;
@@ -380,6 +399,7 @@ namespace currency
     bool is_tx_expired(const transaction& tx) const;
     std::shared_ptr<const transaction_chain_entry> find_key_image_and_related_tx(const crypto::key_image& ki, crypto::hash& id_result) const;
     std::shared_ptr<const gateway_address_data> get_gateway_address_info(const gateway_address_id_type& address_id) const;
+    bool get_gateway_addresses(uint64_t offset, uint64_t count, std::vector<gateway_address_id_type>& address_ids, uint64_t& top_block_height) const;
 
     // returns true as soon as the hardfork is active for the NEXT upcoming block (not for the top block in the blockchain storage)
     bool is_hardfork_active(size_t hardfork_id) const;
@@ -416,8 +436,9 @@ namespace currency
     bool validate_asset_operation_hf4(asset_op_verification_context& avc) const;
     bool validate_asset_operation_hf5(asset_op_verification_context& avc) const;
     bool validate_asset_operation(asset_op_verification_context& avc, uint64_t height) const;
+    bool check_hf_compliance_on_current_height();
 
-    void set_core_runtime_config(const core_runtime_config& pc) const;
+    void set_core_runtime_config(const core_runtime_config& pc);
     const core_runtime_config& get_core_runtime_config()const;
     size_t get_current_sequence_factor(bool pos)const;
     bool get_last_n_blocks_sizes(std::vector<size_t>& sz, size_t count)const;
@@ -545,6 +566,7 @@ namespace currency
     void on_hardfork_activated(size_t hardfork_id);
     void print_db_l2_cache_state() const;
     std::string get_db_l2_cache_state_str() const;
+    uint64_t get_gw_next_nonce(const currency::gateway_address_id_type& addr) const;
 
   private:
 
@@ -567,6 +589,10 @@ namespace currency
     // Gateway addresses
     typedef tools::db::cached_key_value_accessor<gateway_address_id_type, gateway_address_data, true, false> gateway_addresses_container;
     typedef tools::db::chunked_key_to_array_accessor<gateway_address_id_type, crypto::hash, false, 100> gateway_address_transactions_container;
+    typedef tools::db::cached_key_value_accessor<gateway_address_id_type, uint64_t, false, false> gateway_nonce_container;
+
+    //hf booster
+    typedef tools::db::cached_key_value_accessor<uint64_t, std::list<uint64_t>, true, true> hardforks_updates_container;
 
 
     //-----------------------------------------
@@ -616,6 +642,10 @@ namespace currency
     assets_container m_db_assets;
     gateway_addresses_container m_db_gateway_addresses;
     gateway_address_transactions_container m_db_gateway_transactions;
+    gateway_nonce_container m_db_gateway_nonces;  // better to store nonce in separate container rather than in m_db_gateway_addresses, to not overcomplicated push/pop logic
+
+
+    hardforks_updates_container m_db_hardfork_updates;
 
 
 
@@ -630,6 +660,7 @@ namespace currency
     std::atomic<bool> m_is_blockchain_storing;
     std::atomic<bool> m_is_irreverseble_prunning_on;
     bool m_non_pruning_mode_enabled;
+    uint64_t m_ignored_hardfork_id = 0;   // --danger-ignore-hardfork-and-diverge: HF boosters for this hardfork are neither recorded nor applied; 0: none
 
     std::string m_config_folder;
     //events
@@ -657,6 +688,8 @@ namespace currency
     mutable std::atomic<bool> m_deinit_is_done;
     mutable uint64_t m_blockchain_launch_timestamp;
 
+    mutable transaction_verification_context m_tvc = { };
+
     //bool init_tx_fee_median();
     //bool update_tx_fee_median();
     void store_db_solo_options_values();
@@ -679,7 +712,7 @@ namespace currency
     bool is_reorganize_required(const block_extended_info& main_chain_bei, const alt_chain_type& alt_chain, const crypto::hash& proof_alt);
     wide_difficulty_type get_x_difficulty_after_height(uint64_t height, bool is_pos);
     bool purge_keyimage_from_big_heap(const crypto::key_image& ki, const crypto::hash& block_id);
-    bool purge_altblock_keyimages_from_big_heap(const block& b, const crypto::hash& id);
+    bool purge_altblock_keyimages_from_big_heap(const alt_block_extended_info& abei, const crypto::hash& block_id);
     bool append_altblock_keyimages_to_big_heap(const crypto::hash& block_id, const std::unordered_set<crypto::key_image>& alt_block_keyimages);
     bool validate_alt_block_input(const transaction& input_tx, 
       std::unordered_set<crypto::key_image>& collected_keyimages, 
@@ -702,22 +735,21 @@ namespace currency
       const alt_chain_type& alt_chain) const;
     bool validate_alt_block_txs(const block& b, const crypto::hash& id, std::unordered_set<crypto::key_image>& collected_keyimages, alt_block_extended_info& abei, const alt_chain_type& alt_chain, uint64_t split_height, uint64_t& ki_lookup_time_total) const;
     bool update_alt_out_indexes_for_tx_in_block(const transaction& tx, alt_block_extended_info& abei)const;
+    void update_asset_id_registration_for_tx_in_block(const transaction& tx, alt_block_extended_info& abei) const;
     bool get_transaction_from_pool_or_db(const crypto::hash& tx_id, std::shared_ptr<transaction>& tx_ptr, uint64_t min_allowed_block_height = 0) const;
     void get_last_n_x_blocks(uint64_t n, bool pos_blocks, std::list<std::shared_ptr<const block_extended_info>>& blocks) const;
     bool prevalidate_miner_transaction(const block& b, uint64_t height, bool pos)const;
     bool rollback_blockchain_switching(std::list<block_ws_txs>& original_chain, size_t rollback_height);
-    bool add_transaction_from_block(const transaction& tx, const crypto::hash& tx_id, const crypto::hash& bl_id, uint64_t bl_height, uint64_t timestamp);
+    bool add_transaction_from_block(const transaction& tx, const crypto::hash& tx_id, const crypto::hash& bl_id, uint64_t bl_height, uint64_t timestamp, bool taken_from_pool);
     bool push_transaction_to_global_outs_index(const transaction& tx, const crypto::hash& tx_id, std::vector<uint64_t>& global_indexes, const crypto::hash& bl_id, const uint64_t bl_height);
     bool pop_transaction_from_global_index(const transaction& tx, const crypto::hash& tx_id);
     bool build_random_out_entry(uint64_t amount, size_t g_index, uint64_t mix_count, bool use_only_forced_to_mix, uint64_t height_upper_limit, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry& oen) const;
     bool build_random_out_entry_from_tx_entry(const transaction_chain_entry& tx_entry, uint64_t out_no, uint64_t amount, uint64_t g_index, uint64_t mix_count, bool use_only_forced_to_mix, uint64_t height_upper_limit, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::out_entry& oen) const;
     bool add_out_to_get_random_outs(COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::outs_for_amount& result_outs, uint64_t amount, size_t i, uint64_t mix_count, bool use_only_forced_to_mix = false, uint64_t height_upper_limit = 0) const;
-    bool get_bare_outs_by_indices(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request_batch& batch, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::blocks_batch& response_batch, uint64_t chain_size) const;
-    bool get_target_outs_for_amount_prezarcanum(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::request& req, const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::offsets_distribution& details, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::outs_for_amount& result_outs, std::map<uint64_t, uint64_t>& amounts_to_up_index_limit_cache) const;
-    bool get_target_outs_for_postzarcanum(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::request& req, const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS3::offsets_distribution& details, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS::outs_for_amount& result_outs, std::map<uint64_t, uint64_t>& amounts_to_up_index_limit_cache) const;
+    bool get_bare_outs_by_indices(const COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request_batch& batch, COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::blocks_batch& response_batch, uint64_t chain_size, std::optional<uint64_t> pos_height_limit) const;
     bool add_block_as_invalid(const block& bl, const crypto::hash& h);
     bool add_block_as_invalid(const block_extended_info& bei, const crypto::hash& h);
-    size_t find_end_of_allowed_index(uint64_t amount)const;
+    size_t find_end_of_allowed_index(uint64_t amount, std::optional<uint64_t> height_upper_limit = std::nullopt)const;
     bool check_block_timestamp_main(const block& b)const;
     bool check_block_timestamp(std::vector<uint64_t> timestamps, const block& b)const;
     std::vector<uint64_t> get_last_n_blocks_timestamps(size_t n)const;
@@ -751,10 +783,16 @@ namespace currency
     bool put_gw_address_operation(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation& ado, const uint64_t height);
     bool pop_gw_address_operation(const gateway_address_descriptor_operation& ado, const uint64_t height, const crypto::hash& tx_id);
 
+    bool put_hf_booster_update(const transaction& tx, const crypto::hash& tx_id, const bc_services::hf_booster_update& update, const uint64_t height);
+    bool pop_hf_booster_update(const transaction& tx, const crypto::hash& tx_id, const bc_services::hf_booster_update& update, const uint64_t height);
+
     bool put_gw_address_operation_register(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation_register& gao, const uint64_t height);
     bool put_gw_address_operation_update(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation_update& gao, const uint64_t height);
     bool validate_gw_address_ownership(const transaction& tx, const crypto::hash& tx_id, const gateway_address_descriptor_operation_update& gao, const gateway_address_data& gad, const uint64_t height);
 
+    bool hf_booster_load_hardforks_from_db();
+    bool hf_booster_store_hardforks_to_db();
+    bool init_booster_hf();
     void fill_addr_to_alias_dict();
     //bool resync_spent_tx_flags();
     bool prune_ring_signatures_and_attachments_if_need();
@@ -778,14 +816,16 @@ namespace currency
     void calculate_local_gindex_lookup_table_for_height(uint64_t split_height, std::map<uint64_t, uint64_t>& increments) const;
     void do_erase_altblock(alt_chain_container::iterator it);
     uint64_t get_blockchain_launch_timestamp()const;
-    bool is_output_allowed_for_input(const tx_out_v& out_v, const txin_v& in_v, uint64_t top_minus_source_height) const;
-    bool is_output_allowed_for_input(const txout_target_v& out_v, const txin_v& in_v, uint64_t top_minus_source_height) const;
+    bool is_output_allowed_for_input(const tx_out_v& out_v, const txin_v& in_v) const;
+    bool is_output_allowed_for_input(const txout_target_v& out_v, const txin_v& in_v) const;
     bool is_output_allowed_for_input(const txout_to_key& out_v, const txin_v& in_v) const;
     bool is_output_allowed_for_input(const tx_out_zarcanum& out, const txin_v& in_v) const;
     void remove_old_dbs();
     bool process_tx_gateway_history(const crypto::hash& tx_id, const transaction& tx_);
     bool unprocess_tx_gateway_history(const crypto::hash& tx_id, const transaction& tx_);
-
+    bool set_gw_next_nonce(const currency::gateway_address_id_type& addr, uint64_t nonce);
+    bool set_gw_prev_nonce(const currency::gateway_address_id_type& addr, uint64_t nonce);
+    bool validate_tx_gateway_nonce(const transaction& tx_);
 
     //POS
     wide_difficulty_type get_adjusted_cumulative_difficulty_for_next_pos(wide_difficulty_type next_diff)const;
@@ -884,7 +924,7 @@ namespace currency
       VARIANT_SWITCH_BEGIN(tx_ptr->tx.vout[n]);
       VARIANT_CASE_CONST(tx_out_bare, o)
       {
-        bool r = is_output_allowed_for_input(o.target, verified_input, get_current_blockchain_size() - tx_ptr->m_keeper_block_height);
+        bool r = is_output_allowed_for_input(o.target, verified_input);
         CHECK_AND_ASSERT_MES(r, false, "Input and output incompatible type");
 
         if (o.target.type() == typeid(txout_to_key))

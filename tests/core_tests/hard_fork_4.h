@@ -98,6 +98,7 @@ struct hardfork_4_pos_decoy_transition : public wallet_test
 
     std::shared_ptr<tools::i_core_proxy> m_delegate;
     bool m_called = false;
+    bool m_use_fixed_response = false;
     currency::COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::request m_request{};
     currency::COMMAND_RPC_GET_RANDOM_OUTPUTS_FOR_AMOUNTS4::response m_response{};
   };

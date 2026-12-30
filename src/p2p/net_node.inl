@@ -86,7 +86,6 @@ namespace nodetool
     //at this moment we have hardcoded config
     m_config.m_net_config.handshake_interval = P2P_DEFAULT_HANDSHAKE_INTERVAL;
     m_config.m_net_config.connections_count = P2P_DEFAULT_CONNECTIONS_COUNT;
-    m_config.m_net_config.packet_max_size = P2P_DEFAULT_PACKET_MAX_SIZE; //20 MB limit
     m_config.m_net_config.config_id = 0; // initial config
     m_config.m_net_config.connection_timeout = P2P_DEFAULT_CONNECTION_TIMEOUT;
     m_config.m_net_config.ping_connection_timeout = P2P_DEFAULT_PING_CONNECTION_TIMEOUT;
@@ -567,11 +566,10 @@ namespace nodetool
   }
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>
-  bool node_server<t_payload_net_handler>::send_stop_signal()
+  void node_server<t_payload_net_handler>::send_stop_signal()
   {
     m_net_server.send_stop_signal();
     LOG_PRINT_L0("[node] Stop signal sent");
-    return true;
   }
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>
@@ -1039,7 +1037,7 @@ namespace nodetool
 
     size_t expected_white_connections = (m_config.m_net_config.connections_count*P2P_DEFAULT_WHITELIST_CONNECTIONS_PERCENT)/100;
 
-    size_t out_conn_count = get_outgoing_connections_count();
+    size_t out_conn_count = count_outgoing_connections(true);
     bool need_more_connections = false;
     if (m_p2p_manual_config.outgoing_connections_limit)
     {
@@ -1079,7 +1077,7 @@ namespace nodetool
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::make_expected_connections_count(bool white_list, size_t expected_connections)
   {
-    size_t conn_count = get_outgoing_connections_count();
+    size_t conn_count = count_outgoing_connections(true);
     //add new connections from white peers
     while(conn_count < expected_connections)
     {
@@ -1088,7 +1086,7 @@ namespace nodetool
 
       if(!make_new_connection_from_peerlist(white_list))
         break;
-      conn_count = get_outgoing_connections_count();
+      conn_count = count_outgoing_connections(true);
     }
     return true;
   }
@@ -1097,10 +1095,16 @@ namespace nodetool
   template<class t_payload_net_handler>
   size_t node_server<t_payload_net_handler>::get_outgoing_connections_count()
   {
+    return count_outgoing_connections(false);
+  }
+  //-----------------------------------------------------------------------------------
+  template<class t_payload_net_handler>
+  size_t node_server<t_payload_net_handler>::count_outgoing_connections(bool handshaked_only)
+  {
     size_t count = 0;
     m_net_server.get_config_object().foreach_connection([&](const p2p_connection_context& cntxt)
     {
-      if(!cntxt.m_is_income)
+      if (!cntxt.m_is_income && (!handshaked_only || cntxt.peer_id != 0))
         ++count;
       return true;
     });
@@ -1214,7 +1218,7 @@ namespace nodetool
     return true;
   }
   //-----------------------------------------------------------------------------------
-  template<class t_payload_net_handler>
+  /* template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::fix_time_delta(std::vector<peerlist_entry>& local_peerlist, time_t local_time, int64_t& delta)
   {
     //fix time delta
@@ -1232,7 +1236,7 @@ namespace nodetool
       be.last_seen += delta;
     }
     return true;
-  }
+  }*/
   //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler>
   bool node_server<t_payload_net_handler>::handle_remote_peerlist(const std::vector<peerlist_entry>& peerlist, time_t local_time, const net_utils::connection_context_base& context)
@@ -1245,9 +1249,13 @@ namespace nodetool
     }
 
     int64_t delta = 0;
+    time_t now = time(nullptr);
     std::vector<peerlist_entry> peerlist_ = peerlist;
-    if(!fix_time_delta(peerlist_, local_time, delta))
-      return false;
+    for(auto& pe : peerlist_)
+    {
+      pe.last_seen = now;
+    }
+    
     LOG_PRINT_L2("REMOTE PEERLIST: TIME_DELTA: " << delta << ", remote peerlist size=" << peerlist_.size());
     LOG_PRINT_L3("REMOTE PEERLIST: " <<  print_peerlist_to_string(peerlist_));
     return m_peerlist.merge_peerlist(peerlist_);
@@ -1432,6 +1440,22 @@ namespace nodetool
     return true;
   }
   //-----------------------------------------------------------------------------------
+  template<class t_payload_net_handler>
+  misc_utils::auto_scope_leave_caller node_server<t_payload_net_handler>::try_reserve_back_ping(uint32_t ip)
+  {
+    CRITICAL_REGION_LOCAL(m_pending_back_pings_lock);
+    if (m_pending_back_ping_ips.size() >= P2P_MAX_PENDING_BACK_PINGS || m_pending_back_ping_ips.count(ip))
+      return {};
+
+    auto reservation = misc_utils::create_scope_leave_handler([this, ip]()
+    {
+      CRITICAL_REGION_LOCAL(m_pending_back_pings_lock);
+      m_pending_back_ping_ips.erase(ip);
+    });
+    m_pending_back_ping_ips.insert(ip);
+    return reservation;
+  }
+  //-----------------------------------------------------------------------------------
   template<class t_payload_net_handler> template<class t_callback>
   bool node_server<t_payload_net_handler>::try_ping(basic_node_data& node_data, p2p_connection_context& context, const t_callback& cb)
   {
@@ -1441,10 +1465,15 @@ namespace nodetool
     uint32_t actual_ip =  context.m_remote_ip;
     if(!m_peerlist.is_ip_allowed(actual_ip))
       return false;
+
+    auto reservation = try_reserve_back_ping(actual_ip);
+    if (!reservation)
+      return false;
+
     std::string ip = string_tools::get_ip_string_from_int32(actual_ip);
     std::string port = string_tools::num_to_string_fast(node_data.my_port);
     peerid_type pr = node_data.peer_id;
-    bool r = m_net_server.connect_async(ip, port, m_config.m_net_config.ping_connection_timeout, [cb, /*context,*/ ip, port, pr, this](
+    bool r = m_net_server.connect_async(ip, port, m_config.m_net_config.ping_connection_timeout, [this, cb, ip, port, pr, reservation](
       const typename net_server::t_connection_context& ping_context,
       const boost::system::error_code& ec)->bool
     {
@@ -1461,7 +1490,7 @@ namespace nodetool
       peerid_type pr_ = pr;
       auto cb_ = cb;*/
       bool inv_call_res = net_utils::async_invoke_remote_command2<COMMAND_PING::response>(ping_context.m_connection_id, COMMAND_PING::ID, req, m_net_server.get_config_object(),
-        [=](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
+        [=, reservation = reservation](int code, const COMMAND_PING::response& rsp, p2p_connection_context& context)
       {
         if(code <= 0)
         {
@@ -1478,7 +1507,7 @@ namespace nodetool
         }
         m_net_server.get_config_object().close(ping_context.m_connection_id);
         cb();
-      });
+      }, m_config.m_net_config.ping_connection_timeout);
 
       if(!inv_call_res)
       {

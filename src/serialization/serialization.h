@@ -254,6 +254,14 @@ std::string t_serializable_object_to_blob(const t_object& to)
   CHECK_AND_ASSERT_THROW_MES(r, "Failed to serialize object to blob");
   return b;
 }
+//---------------------------------------------------------------
+template<class t_object>
+bool t_serializable_object_to_stream(const t_object& to, std::stringstream& ss)
+{
+  binary_archive<true> ba(ss);
+  bool r = ::serialization::serialize(ba, const_cast<t_object&>(to));
+  return r;
+}
 
 
 template<bool IsSaving, typename destination_t>

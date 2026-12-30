@@ -1473,8 +1473,8 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
   MAKE_NEXT_BLOCK_TX1(events, blk_3b_bad, blk_2b, miner_acc, tx_1);
   // make sure top block wasn't changed
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_2b));
-  // make sure tx_1 is still in the pool
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1))
+  // tx_1 failed as a part of a block, so it is blacklisted and removed from the pool
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0))
 
   //
   // chain C
@@ -1488,7 +1488,11 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
   //          \- (1c)- (2c)- (3c)-              <- chain C
   //             tx_1
 
-  // should pass as tx_1 can be added to any block on height 21 (it's not yet expired on that height)
+  // should pass as tx_1 can be added to any block on height 21 (it's not yet expired on that height);
+  // tx_1 is not in the pool anymore, so the block carries it itself (as a block from the network does); being blacklisted doesn't matter for a block
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_1);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
   MAKE_NEXT_BLOCK_TX1(events, blk_1c, blk_0r, miner_acc, tx_1);
   MAKE_NEXT_BLOCK(events, blk_2c, blk_1c, miner_acc);
   MAKE_NEXT_BLOCK(events, blk_3c, blk_2c, miner_acc); // <- should trigger chain switching
@@ -1509,14 +1513,13 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
   //          \- (1c)- (2c)- (3c)-              <- chain C
   //             tx_1
 
-  // should pass as tx_1 can be added to any block on height 21 (it's not yet expired on that height)
   MAKE_NEXT_BLOCK(events, blk_3b, blk_2b, miner_acc);
   MAKE_NEXT_BLOCK(events, blk_4b, blk_3b, miner_acc); // <- should trigger chain switching
 
   // make sure the chain switching was ok
   DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_4b));
-  // tx_1 should be popped out to the pool again
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1))
+  // tx_1 is popped from the blockchain, but it doesn't return to the pool: it is blacklisted (and expired on chain B anyway)
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0))
 
 
   return true;
@@ -1526,10 +1529,24 @@ bool tx_expiration_time_and_chain_switching::generate(std::vector<test_event_ent
 
 bool tx_key_image_pool_conflict::generate(std::vector<test_event_entry>& events) const
 {
-  // Test idea: check tx that is stuck in tx pool because one on its key images is already spent in the blockchain
-  // 1) if it's linked to an alt block -- tx will not be removed as long as linked alt block exists (in order to be able to switch)
-  // 2) if it's not linked to an alt block -- it will be removed after CONFLICT_KEY_IMAGE_SPENT_DEPTH_TO_REMOVE_TX_FROM_POOL confirmations of conflicted tx
-  //    or it will be removed once tx is old enough (CURRENCY_MEMPOOL_TX_LIVETIME)
+  // Test idea: check tx that is stuck in tx pool because one of its key images is already spent in the blockchain:
+  // 1) it is removed after CONFLICT_KEY_IMAGE_SPENT_DEPTH_TO_REMOVE_TX_FROM_POOL confirmations of the conflicting tx;
+  //    being linked to an alt block does not keep it in the pool, because an alt block carries its txs with it (onboard txs)
+  // 2) it is blacklisted and removed from the pool at once when it comes as a part of a block (the block is rejected)
+  // 3) it is removed once it is old enough (CURRENCY_MEMPOOL_TX_LIVETIME)
+  // Each case has its own pair of txs spending the same output: one tx goes to the pool, then the other one comes inside a block.
+  //
+  //  0 ... 13    14    15 ... 65    66    67          <- height
+  // (0 )- (0r)- (1 )- (2 )- (2r)- (3 )- (4 )          <- main chain
+  //         |   tx_0          |   tx_2  tx_4
+  //         |                 |       \ !4b!          <- rejected: tx_3 uses the key image of tx_2
+  //         |                 |         tx_3
+  //         |                  \- (3a)                <- alt block
+  //         |                     tx_3
+  //          \- (1a)                                  <- alt block
+  //             tx_1
+  //
+  // in the pool: tx_1 (case 1), tx_3 (case 2), tx_5 (case 3)
 
   bool r = false;
 
@@ -1539,112 +1556,139 @@ bool tx_key_image_pool_conflict::generate(std::vector<test_event_entry>& events)
 
   REWIND_BLOCKS_N(events, blk_0r, blk_0, m_miner_acc, CURRENCY_MINED_MONEY_UNLOCK_WINDOW + 3);
 
-  // make tx_0 : miner -> bob
-  std::vector<tx_source_entry> sources;
-  std::vector<tx_destination_entry> destinations;
-  r = fill_tx_sources_and_destinations(events, blk_0r, m_miner_acc.get_keys(), bob_acc.get_public_address(), MK_TEST_COINS(1), TESTS_DEFAULT_FEE, 0, sources, destinations);
-  CHECK_AND_ASSERT_MES(r, false, "fill_tx_sources_and_destinations failed");
-  transaction tx_0{};
-  r = construct_tx(m_miner_acc.get_keys(), sources, destinations, events, this, tx_0);
-  CHECK_AND_ASSERT_MES(r, false, "construct_tx failed");
-  LOG_PRINT_YELLOW("tx_0 = " << get_transaction_hash(tx_0), LOG_LEVEL_0);
-  // do not push tx_0 into events yet
+  // makes two txs (miner -> bob) that spend the same output, i.e. use the same key image
+  auto make_conflicting_txs = [&](const block& head, transaction& tx_for_block, transaction& tx_for_pool) -> bool
+  {
+    std::vector<tx_source_entry> sources;
+    std::vector<tx_destination_entry> destinations;
+    bool res = fill_tx_sources_and_destinations(events, head, m_miner_acc.get_keys(), bob_acc.get_public_address(), MK_TEST_COINS(1), TESTS_DEFAULT_FEE, 0, sources, destinations);
+    CHECK_AND_ASSERT_MES(res, false, "fill_tx_sources_and_destinations failed");
+    res = construct_tx(m_miner_acc.get_keys(), sources, destinations, events, this, tx_for_block);
+    CHECK_AND_ASSERT_MES(res, false, "construct_tx failed");
 
-  // tx_1 spends the same key image as tx_0
-  transaction tx_1 = tx_0;
-  keypair kp = keypair::generate();
-  // change tx pub key to end up with different tx hash
-  update_or_add_field_to_extra(tx_1.extra, kp.pub);
-  r = resign_tx(m_miner_acc.get_keys(), sources, tx_1);
-  CHECK_AND_ASSERT_MES(r, false, "resign_tx failed");
+    tx_for_pool = tx_for_block;
+    keypair kp = keypair::generate();
+    // change tx pub key to end up with different tx hash
+    update_or_add_field_to_extra(tx_for_pool.extra, kp.pub);
+    res = resign_tx(m_miner_acc.get_keys(), sources, tx_for_pool);
+    CHECK_AND_ASSERT_MES(res, false, "resign_tx failed");
+    return true;
+  };
+
+  //
+  // case 1: a stuck tx is removed from the pool as soon as its key image is spent deep enough in the blockchain,
+  // even if the tx is linked to an alt block
+  //
+
+  transaction tx_0{}, tx_1{};
+  r = make_conflicting_txs(blk_0r, tx_0, tx_1);
+  CHECK_AND_ASSERT_MES(r, false, "make_conflicting_txs failed");
+  LOG_PRINT_YELLOW("tx_0 = " << get_transaction_hash(tx_0), LOG_LEVEL_0);
   LOG_PRINT_YELLOW("tx_1 = " << get_transaction_hash(tx_1), LOG_LEVEL_0);
 
-  // tx_2 spends the same key image as tx_0
-  transaction tx_2 = tx_0;
-  kp = keypair::generate();
-  // change tx pub key to end up with different tx hash
-  update_or_add_field_to_extra(tx_2.extra, kp.pub);
-  r = resign_tx(m_miner_acc.get_keys(), sources, tx_2);
-  CHECK_AND_ASSERT_MES(r, false, "resign_tx failed");
-  LOG_PRINT_YELLOW("tx_2 = " << get_transaction_hash(tx_2), LOG_LEVEL_0);
-
   events.push_back(tx_1);
-
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
-  // as long as tx_0 is using the same key image as tx_1, tx_0 and tx_2 can't be added to the pool atm
-  // make sure that it's true
+  // as long as tx_1 is in the pool, tx_0 can't be added to the pool: it uses the same key image
   DO_CALLBACK(events, "mark_invalid_tx");
   events.push_back(tx_0);
-  DO_CALLBACK(events, "mark_invalid_tx");
-  events.push_back(tx_2);
 
-  // however, tx_0 and tx_2 can be added with kept_by_block flag (to simulate it's going with blk_1)
+  // however, tx_0 can come inside a block: blk_1 puts tx_0 to the blockchain
   events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
   events.push_back(tx_0);
-  events.push_back(tx_2);
   events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-  
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  // make a block with tx_0 and put tx_0 to the blockchain
   MAKE_NEXT_BLOCK_TX1(events, blk_1, blk_0r, m_miner_acc, tx_0);
 
+  // tx_1 is still in the pool
+  // it can never be added to any block as long as blk_1 is in the blockchain due to key image conflict
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
-  // tx_1 and tx_2 is still in the pool
-  // it can never be added to any block as long as blk_1 is in the blockchain due to key image conflict
-
-  DO_CALLBACK(events, "mark_invalid_block");
-  MAKE_NEXT_BLOCK_TX1(events, blk_2_bad, blk_1, m_miner_acc, tx_1);
-
-  // add tx_1 to alt block, it should go well
+  // add tx_1 to alt block, it should go well: the alt block takes its own copy of tx_1 from the pool
   MAKE_NEXT_BLOCK_TX1(events, blk_1a, blk_0r, m_miner_acc, tx_1);
 
   // however, it does not remove tx from the pool
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
-  //
-  // make sure stuck tx will be removed from the pool when it's too old
-  //
-  
   MAKE_NEXT_BLOCK(events, blk_2, blk_1, m_miner_acc);
 
-  // remove_stuck_txs should not remove anything, tx_1 and tx_2 should be in the pool
-  DO_CALLBACK(events, "remove_stuck_txs");
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  // shift time by CURRENCY_MEMPOOL_TX_LIVETIME
-  events.push_back(event_core_time(CURRENCY_MEMPOOL_TX_LIVETIME + 1, true));
-
-  // remove_stuck_txs should have removed tx_2 because it's too old
-  DO_CALLBACK(events, "remove_stuck_txs");
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  //
-  // make sure stuck tx will be removed from the pool as soon as one of its key images is spent deep enough in the blockchain
-  // (even if it's not too old to be removed by age)
-  //
-  
-  MAKE_NEXT_BLOCK(events, blk_3, blk_2, m_miner_acc);
-
-  // re-add tx_2 with kept_by_block flag
-  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
-  events.push_back(tx_2);
-  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
-
-  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
-
-  // remove_stuck_txs should not remove anything, tx_1 and tx_2 should be in the pool
+  // remove_stuck_txs should not remove anything: tx_1 is not old, and its key image is not spent deep enough yet
   DO_CALLBACK(events, "remove_stuck_txs");
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
 
   // rewind 50 blocks so tx_0 spending its key image will be deep enough
-  REWIND_BLOCKS_N_WITH_TIME(events, blk_3r, blk_3, m_miner_acc, 50);
+  REWIND_BLOCKS_N_WITH_TIME(events, blk_2r, blk_2, m_miner_acc, 50);
 
-  // remove_stuck_txs should remove only tx_2 and left tx_1 (linked to alt block)
+  // remove_stuck_txs removes tx_1, although it is linked to the alt block blk_1a
+  DO_CALLBACK(events, "remove_stuck_txs");
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+
+  //
+  // case 2: a stuck tx that comes as a part of a block is blacklisted and removed from the pool at once
+  //
+
+  transaction tx_2{}, tx_3{};
+  r = make_conflicting_txs(blk_2r, tx_2, tx_3);
+  CHECK_AND_ASSERT_MES(r, false, "make_conflicting_txs failed");
+  LOG_PRINT_YELLOW("tx_2 = " << get_transaction_hash(tx_2), LOG_LEVEL_0);
+  LOG_PRINT_YELLOW("tx_3 = " << get_transaction_hash(tx_3), LOG_LEVEL_0);
+
+  events.push_back(tx_3);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // blk_3 carries tx_2 and puts it to the blockchain, tx_3 gets stuck in the pool
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_2);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  MAKE_NEXT_BLOCK_TX1(events, blk_3, blk_2r, m_miner_acc, tx_2);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // a block with tx_3 is rejected due to key image conflict
+  DO_CALLBACK(events, "mark_invalid_block");
+  MAKE_NEXT_BLOCK_TX1(events, blk_4b_bad, blk_3, m_miner_acc, tx_3);
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_3));
+
+  // tx_3 failed as a part of a block, so it is blacklisted and removed from the pool
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+
+  // an alt block with tx_3 is still fine, but now it has to carry tx_3 itself (as a block from the network does)
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_3);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  MAKE_NEXT_BLOCK_TX1(events, blk_3a, blk_2r, m_miner_acc, tx_3);
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_3));
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
+
+  //
+  // case 3: a stuck tx is removed from the pool when it's too old
+  //
+
+  transaction tx_4{}, tx_5{};
+  r = make_conflicting_txs(blk_3, tx_4, tx_5);
+  CHECK_AND_ASSERT_MES(r, false, "make_conflicting_txs failed");
+  LOG_PRINT_YELLOW("tx_4 = " << get_transaction_hash(tx_4), LOG_LEVEL_0);
+  LOG_PRINT_YELLOW("tx_5 = " << get_transaction_hash(tx_5), LOG_LEVEL_0);
+
+  events.push_back(tx_5);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // blk_4 carries tx_4 and puts it to the blockchain, tx_5 gets stuck in the pool
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, true));
+  events.push_back(tx_4);
+  events.push_back(event_visitor_settings(event_visitor_settings::set_txs_kept_by_block, false));
+  MAKE_NEXT_BLOCK_TX1(events, blk_4, blk_3, m_miner_acc, tx_4);
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // remove_stuck_txs should not remove anything: tx_5 is not old, and its key image is not spent deep enough yet
   DO_CALLBACK(events, "remove_stuck_txs");
   DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(1));
+
+  // move the core time so that tx_5 gets older than CURRENCY_MEMPOOL_TX_LIVETIME
+  // (absolute time: a relative shift counts from the real time, and the core time was already moved by REWIND_BLOCKS_N_WITH_TIME above)
+  events.push_back(event_core_time(blk_4.timestamp + CURRENCY_MEMPOOL_TX_LIVETIME + 1));
+
+  // remove_stuck_txs should have removed tx_5 because it's too old
+  DO_CALLBACK(events, "remove_stuck_txs");
+  DO_CALLBACK_PARAMS(events, "check_tx_pool_count", static_cast<size_t>(0));
 
   DO_CALLBACK(events, "print_tx_pool");
 
@@ -1739,19 +1783,18 @@ bool tx_version_against_hardfork::generate(std::vector<test_event_entry>& events
 bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events) const
 {
   // Test idea: ensure that the checks contained in the function "validate_tx_semantic" body are performed.
-  crypto::hash dummy_hash = currency::null_hash;
   GENERATE_ACCOUNT(miner);
 
   MAKE_GENESIS_BLOCK(events, blk_0, miner, test_core_time::get_time());
   DO_CALLBACK(events, "configure_core");
-  CHECK_AND_ASSERT_EQ(validate_tx_semantic(transaction{}, CURRENCY_MAX_TRANSACTION_BLOB_SIZE, dummy_hash ), false);
+  CHECK_AND_ASSERT_EQ(validate_tx_semantic(transaction{}, CURRENCY_MAX_TRANSACTION_BLOB_SIZE ), false);
 
   // No inputs.
   {
     transaction tx{};
 
     tx.vin = {};
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1761,7 +1804,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
     transaction tx{};
 
     tx.vin.emplace_back(txin_gen{});
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1772,7 +1815,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
 
     tx.vin.push_back(txin_to_key{});
     tx.vout.emplace_back();
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1796,7 +1839,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
 
     CHECK_AND_ASSERT_GREATER(inputs.at(0).amount, inputs.at(0).amount + inputs.at(1).amount);
     CHECK_AND_ASSERT_GREATER(inputs.at(1).amount, inputs.at(0).amount + inputs.at(1).amount);
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1823,7 +1866,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
 
     CHECK_AND_ASSERT_GREATER(outputs.at(0).amount, outputs.at(0).amount + outputs.at(1).amount);
     CHECK_AND_ASSERT_GREATER(outputs.at(1).amount, outputs.at(0).amount + outputs.at(1).amount);
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1856,13 +1899,13 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
     for (int8_t step{}; step < 3; ++step)
     {
       tx.vin.push_back(tx.vin.front());
-      CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+      CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
       DO_CALLBACK(events, "mark_invalid_tx");
       ADD_CUSTOM_EVENT(events, tx);
       tx.vin.erase(tx.vin.begin(), tx.vin.begin() + 1);
     }
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
 
   }
 
@@ -1886,7 +1929,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
 
     CHECK_AND_ASSERT_EQ(tx.extra.size(), 2);
     CHECK_AND_ASSERT_EQ(typeid(tx.extra.front()), typeid(tx.extra.back()));
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1917,7 +1960,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
 
     CHECK_AND_ASSERT_LESS(sum_inputs, output.amount);
     CHECK_AND_ASSERT_EQ(output.amount - sum_inputs, 1);
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1943,7 +1986,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
       tx.vin.push_back(input);
     }
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1956,9 +1999,9 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
   {
     MAKE_TX_FEE(events, tx, miner, miner, MK_TEST_COINS(2), TESTS_DEFAULT_FEE, blk_0r);
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     tx.vin = {};
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1967,9 +2010,9 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
   {
     MAKE_TX_FEE(events, tx, miner, miner, MK_TEST_COINS(2), TESTS_DEFAULT_FEE, blk_0r);
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     tx.vin.emplace_back(txin_gen{});
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1978,9 +2021,9 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
   {
     MAKE_TX_FEE(events, tx, miner, miner, MK_TEST_COINS(2), TESTS_DEFAULT_FEE, blk_0r);
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     tx.vout.emplace_back();
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -1992,7 +2035,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
     std::array<txin_to_key, 2> inputs{};
     MAKE_TX_FEE(events, tx, miner, miner, MK_TEST_COINS(2), TESTS_DEFAULT_FEE, blk_0r);
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     CHECK_AND_ASSERT_EQ(point_public_key.from_string("499790c3302b9f0514e2db09b390679283d43d971383d33dc24c7991ea4cf6d7"), true);
     target.key = point_public_key.to_public_key();
     inputs.at(0).amount = 1;
@@ -2005,7 +2048,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
 
     CHECK_AND_ASSERT_GREATER(inputs.at(0).amount, inputs.at(0).amount + inputs.at(1).amount);
     CHECK_AND_ASSERT_GREATER(inputs.at(1).amount, inputs.at(0).amount + inputs.at(1).amount);
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -2017,7 +2060,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
     std::array<tx_out_bare, 2> outputs{};
     MAKE_TX_FEE(events, tx, miner, miner, MK_TEST_COINS(2), TESTS_DEFAULT_FEE, blk_0r);
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     CHECK_AND_ASSERT_EQ(point_public_key.from_string("78ef3d9af7b5e3d09556d57820cf68c2b3553a9d8205c01fe40fc70aae86bb4f"), true);
     target.key = point_public_key.to_public_key();
     outputs.at(0).amount = 1;
@@ -2033,7 +2076,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
 
     CHECK_AND_ASSERT_GREATER(outputs.at(0).amount, outputs.at(0).amount + outputs.at(1).amount);
     CHECK_AND_ASSERT_GREATER(outputs.at(1).amount, outputs.at(0).amount + outputs.at(1).amount);
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -2059,26 +2102,26 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
     for (int8_t step{}; step < 3; ++step)
     {
       tx.vin.push_back(tx.vin.front());
-      CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+      CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
       DO_CALLBACK(events, "mark_invalid_tx");
       ADD_CUSTOM_EVENT(events, tx);
       tx.vin.erase(tx.vin.begin(), tx.vin.begin() + 1);
     }
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
   }
 
   // Two entries of the same type in extra.
   {
     MAKE_TX_FEE(events, tx, miner, miner, MK_TEST_COINS(2), TESTS_DEFAULT_FEE, blk_0r);
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     tx.extra.push_back(null_pkey);
     tx.extra.push_back(null_pkey);
 
     CHECK_AND_ASSERT_GREATER(tx.extra.size(), 2);
     CHECK_AND_ASSERT_EQ(typeid(tx.extra.back()), typeid(tx.extra.at(tx.extra.size() - 2)));
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -2090,7 +2133,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
     std::array<txin_to_key, 2> inputs{};
     MAKE_TX_FEE(events, tx, miner, miner, MK_TEST_COINS(1), TESTS_DEFAULT_FEE, blk_0r);
 
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), true);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), true);
     output.amount = 10'000'000'003;
     tx.vout.push_back(output);
     tx.version = 0;
@@ -2142,7 +2185,7 @@ bool tx_pool_semantic_validation::generate(std::vector<test_event_entry>& events
     CHECK_AND_ASSERT_EQ(get_block_height(blk_0r), 10);
     CHECK_AND_ASSERT_EQ(m_hardforks.is_hardfork_active_for_height(ZANO_HARDFORK_03, 10), true);
     CHECK_AND_ASSERT_EQ(m_hardforks.is_hardfork_active_for_height(ZANO_HARDFORK_04_ZARCANUM, 10), false);
-    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1, dummy_hash), false);
+    CHECK_AND_ASSERT_EQ(validate_tx_semantic(tx, CURRENCY_MAX_TRANSACTION_BLOB_SIZE - 1), false);
     DO_CALLBACK(events, "mark_invalid_tx");
     ADD_CUSTOM_EVENT(events, tx);
   }
@@ -2558,6 +2601,120 @@ bool tx_coinbase_separate_sig_flag::generate(std::vector<test_event_entry>& even
   CHECK_AND_ASSERT_MES(default_tx, true, "default coinbase must succeed");
 
   events.push_back(blk_2);
+
+  return true;
+}
+
+bool tx_coinbase_outs_with_invalid_points::generate(std::vector<test_event_entry>& events) const
+{
+  // Test idea: PoW block with a coinbase output having an undecodable stealth address or concealing point, in the main chain and in an alt chain:
+  // <  HF8 : accepted
+  // >= HF8 : rejected
+  // The same coinbase with valid points is accepted in both cases.
+
+  GENERATE_ACCOUNT(miner);
+
+  uint64_t ts = test_core_time::get_time();
+  MAKE_GENESIS_BLOCK(events, blk_0, miner, ts);
+  DO_CALLBACK(events, "configure_core");
+  MAKE_NEXT_BLOCK(events, blk_1, blk_0, miner);
+  MAKE_NEXT_BLOCK(events, blk_2, blk_1, miner);
+
+  const bool hf8_active = m_hardforks.is_hardfork_active_for_height(ZANO_HARDFORK_08, get_block_height(blk_2) + 1);
+
+  crypto::public_key pk_off_curve{};
+  while(crypto::check_key(pk_off_curve))
+    ++pk_off_curve.data[0];
+
+  enum class bad_point { none, stealth_address, concealing_point };
+
+  auto make_block = [&](const block& prev_block, bad_point bp, block& result) -> bool
+  {
+    auto coinbase_cb = [&](transaction& miner_tx, const keypair& tx_key) -> bool
+    {
+      bool r = false;
+      uint64_t block_reward = get_outs_money_amount(miner_tx, miner.get_keys());
+      miner_tx.vout.clear();
+
+      tx_generation_context tx_gen_context{};
+      tx_gen_context.set_tx_key(tx_key);
+      std::set<uint16_t> deriv_cache;
+      for(size_t i = 0; i < CURRENCY_TX_MIN_ALLOWED_OUTS; ++i)
+      {
+        tx_destination_entry de{i == 0 ? block_reward / 2 : block_reward - block_reward / 2, miner.get_public_address()};
+        de.flags |= tx_destination_entry_flags::tdef_explicit_native_asset_id;
+        r = construct_tx_out(de, i, miner_tx, deriv_cache, tx_gen_context);
+        CHECK_AND_ASSERT_MES(r, false, "construct_tx_out failed for output " << i);
+      }
+
+      tx_out_zarcanum& out = boost::get<tx_out_zarcanum>(miner_tx.vout[0]);
+      switch(bp)
+      {
+      case bad_point::stealth_address:  out.stealth_address = pk_off_curve;   break;
+      case bad_point::concealing_point: out.concealing_point = pk_off_curve;  break;
+      default:                                                                break;
+      }
+
+      crypto::hash tx_id = get_transaction_hash(miner_tx);
+      miner_tx.proofs.clear();
+      miner_tx.proofs.emplace_back(zc_asset_surjection_proof{});
+      r = generate_zc_outs_range_proof(tx_id, tx_gen_context, miner_tx);
+      CHECK_AND_ASSERT_MES(r, false, "generate_zc_outs_range_proof failed");
+      r = generate_tx_balance_proof(tx_id, tx_gen_context, block_reward, miner_tx);
+      CHECK_AND_ASSERT_MES(r, false, "generate_tx_balance_proof failed");
+      return true;
+    };
+
+    bool r = generator.construct_block_gentime_with_coinbase_cb(prev_block, miner, coinbase_cb, result);
+    CHECK_AND_ASSERT_MES(r, false, "construct_block_gentime_with_coinbase_cb failed");
+    return true;
+  };
+
+  // main chain
+
+  block blk_3_bad_sa{};
+  CHECK_AND_ASSERT_MES(make_block(blk_2, bad_point::stealth_address, blk_3_bad_sa), false, "");
+  if (hf8_active)
+    DO_CALLBACK(events, "mark_invalid_block");
+  events.push_back(blk_3_bad_sa);
+  const block& blk_3 = hf8_active ? blk_2 : blk_3_bad_sa;
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_3));
+
+  block blk_4_bad_cp{};
+  CHECK_AND_ASSERT_MES(make_block(blk_3, bad_point::concealing_point, blk_4_bad_cp), false, "");
+  if (hf8_active)
+    DO_CALLBACK(events, "mark_invalid_block");
+  events.push_back(blk_4_bad_cp);
+  const block& blk_4 = hf8_active ? blk_3 : blk_4_bad_cp;
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_4));
+
+  block blk_5{};
+  CHECK_AND_ASSERT_MES(make_block(blk_4, bad_point::none, blk_5), false, "");
+  events.push_back(blk_5);
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_5));
+
+  MAKE_NEXT_BLOCK(events, blk_6, blk_5, miner);
+  MAKE_NEXT_BLOCK(events, blk_7, blk_6, miner);
+
+  // alt chain
+
+  block blk_6a_bad_sa{};
+  CHECK_AND_ASSERT_MES(make_block(blk_5, bad_point::stealth_address, blk_6a_bad_sa), false, "");
+  if (hf8_active)
+    DO_CALLBACK(events, "mark_invalid_block");
+  events.push_back(blk_6a_bad_sa);
+
+  block blk_6b_bad_cp{};
+  CHECK_AND_ASSERT_MES(make_block(blk_5, bad_point::concealing_point, blk_6b_bad_cp), false, "");
+  if (hf8_active)
+    DO_CALLBACK(events, "mark_invalid_block");
+  events.push_back(blk_6b_bad_cp);
+
+  block blk_6c{};
+  CHECK_AND_ASSERT_MES(make_block(blk_5, bad_point::none, blk_6c), false, "");
+  events.push_back(blk_6c);
+
+  DO_CALLBACK_PARAMS(events, "check_top_block", params_top_block(blk_7));
 
   return true;
 }

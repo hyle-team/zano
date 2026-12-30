@@ -8,6 +8,13 @@
 #include "chaingen.h"
 #include "wallet_tests_basic.h"
 
+struct wallet_decoy_pool_selection : public test_chain_unit_enchanced
+{
+  wallet_decoy_pool_selection();
+  bool generate(std::vector<test_event_entry>& events) const;
+  bool check_selection(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+};
+
 struct get_random_outs_test : public test_chain_unit_enchanced
 {
   get_random_outs_test();

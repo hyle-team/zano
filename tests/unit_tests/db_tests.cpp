@@ -5,6 +5,7 @@
 #include <memory>
 #include <thread>
 #include <atomic>
+#include <future>
 #include <boost/format.hpp>
 #include <bitset>
 
@@ -990,6 +991,63 @@ namespace db_test
   }
 #endif
 
+  template<typename db_backend_t>
+  void enumerate_items_from_key_test()
+  {
+    auto backend = std::make_shared<db_backend_t>();
+    epee::shared_recursive_mutex db_lock;
+    db::basic_db_accessor dbb(backend, db_lock);
+    ASSERT_TRUE(dbb.open(get_db_decorated_name<db_backend_t>() + "_enumerate_items_from_key"));
+
+    db::basic_key_value_accessor<char, uint64_t, false> items(dbb);
+    ASSERT_TRUE(items.init("items"));
+    ASSERT_TRUE(items.begin_transaction());
+    ASSERT_TRUE(items.clear());
+    items.set('f', 300);
+    items.set('b', 100);
+    items.set('d', 200);
+    items.commit_transaction();
+
+    using entry = std::pair<char, uint64_t>;
+    const auto expect_items = [&](const char* start, const std::vector<entry>& expected, bool stop_after_first = false)
+    {
+      std::vector<entry> seen;
+      EXPECT_TRUE(items.enumerate_items([&](uint64_t index, char key, uint64_t value)
+      {
+        EXPECT_EQ(seen.size(), index);
+        seen.emplace_back(key, value);
+        return !stop_after_first;
+      }, start));
+      EXPECT_EQ(expected, seen);
+    };
+
+    const char existing_key = 'd';
+    const char missing_key = 'c';
+    const char past_end = 'g';
+    expect_items(nullptr, {{'b', 100}, {'d', 200}, {'f', 300}});
+    expect_items(&existing_key, {{'d', 200}, {'f', 300}});
+    expect_items(&missing_key, {{'d', 200}, {'f', 300}});
+    expect_items(&past_end, {});
+    expect_items(&existing_key, {{'d', 200}}, true);
+
+    ASSERT_TRUE(items.begin_transaction());
+    ASSERT_TRUE(items.erase_validate(existing_key));
+    items.commit_transaction();
+    expect_items(&existing_key, {{'f', 300}});
+  }
+
+  TEST(lmdb, enumerate_items_from_key)
+  {
+    enumerate_items_from_key_test<db::lmdb_db_backend>();
+  }
+
+#ifdef ENABLED_ENGINE_MDBX
+  TEST(mdbx, enumerate_items_from_key)
+  {
+    enumerate_items_from_key_test<db::mdbx_db_backend>();
+  }
+#endif
+
 
   //////////////////////////////////////////////////////////////////////////////
   // 2gb_test
@@ -1426,6 +1484,81 @@ namespace db_test
   TEST(mdbx, key_value_prefix_enum_multithread_test)
   {
     key_value_prefix_enum_multithread_test<db::mdbx_db_backend>();
+  }
+#endif
+
+  //////////////////////////////////////////////////////////////////////////////
+  // write_tx_lock_order_test
+  // basic_db_accessor refuses to start the first write transaction of a thread that holds the read lock:
+  // the thread would wait for the DB write lock while holding the read lock, and a writer that holds
+  // the DB write lock waits at its commit for all readers to leave
+  //////////////////////////////////////////////////////////////////////////////
+  template<typename db_backend_t>
+  void write_tx_lock_order_test()
+  {
+    std::shared_ptr<db_backend_t> backend_ptr = std::make_shared<db_backend_t>();
+    epee::shared_recursive_mutex db_lock;
+    db::basic_db_accessor dbb(backend_ptr, db_lock);
+    ASSERT_TRUE(dbb.open(get_db_decorated_name<db_backend_t>() + "_lock_order"));
+
+    // no read lock
+    ASSERT_TRUE(dbb.begin_transaction());
+    dbb.commit_transaction();
+
+    // read lock: read-only transactions are fine, the first write transaction is refused
+    db_lock.lock_shared();
+    ASSERT_TRUE(dbb.begin_transaction(true));
+    dbb.commit_transaction();
+    ASSERT_THROW(dbb.begin_transaction(), std::runtime_error);
+    db_lock.unlock_shared();
+
+    // the refused transaction left nothing behind
+    ASSERT_TRUE(dbb.begin_transaction());
+    dbb.commit_transaction();
+
+    // read lock taken inside a write transaction: nested write transactions and commits under it are fine
+    ASSERT_TRUE(dbb.begin_transaction());
+    db_lock.lock_shared();
+    ASSERT_TRUE(dbb.begin_transaction());
+    dbb.commit_transaction();
+    dbb.commit_transaction();
+    db_lock.unlock_shared();
+
+    // the read lock of another thread doesn't matter here, only the commit waits for it
+    std::promise<void> locked, release;
+    std::thread reader([&]()
+    {
+      db_lock.lock_shared();
+      locked.set_value();
+      release.get_future().wait();
+      db_lock.unlock_shared();
+    });
+    locked.get_future().wait();
+    bool begun = false;
+    try
+    {
+      begun = dbb.begin_transaction();
+    }
+    catch (...)
+    {
+    }
+    release.set_value();
+    reader.join();
+    ASSERT_TRUE(begun);
+    dbb.commit_transaction();
+
+    ASSERT_TRUE(dbb.close());
+  }
+
+  TEST(lmdb, write_tx_lock_order_test)
+  {
+    write_tx_lock_order_test<db::lmdb_db_backend>();
+  }
+
+#ifdef ENABLED_ENGINE_MDBX
+  TEST(mdbx, write_tx_lock_order_test)
+  {
+    write_tx_lock_order_test<db::mdbx_db_backend>();
   }
 #endif
 } // namespace lmdb_test

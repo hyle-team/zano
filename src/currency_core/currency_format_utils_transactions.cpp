@@ -7,6 +7,7 @@
 #include "currency_format_utils_abstract.h"
 #include "common/variant_helper.h"
 #include "crypto/zarcanum.h"
+#include "crypto_config.h"
 
 #define DBG_VAL_PRINT(x) ((void)0) // LOG_PRINT_CYAN(std::setw(42) << std::left << #x ":" << x, LOG_LEVEL_0)
 
@@ -295,6 +296,11 @@ namespace currency
           // but asset operations are not allowed
           CHECK_AND_ASSERT_MES(ogc.ao_amount_blinding_mask.is_zero(), false, "asset emmission is not allowed for txs no confidential inputs and outputs");
           CHECK_AND_ASSERT_MES(commitment_to_zero.is_zero(), false, "commitment_to_zero must be zero");
+
+          zc_tx_pub_key_proof pk_proof{};
+          r = crypto::generate_schnorr_sig(crypto::hash_helper_t::h(CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF, tx_id), ogc.tx_key.sec, pk_proof.ss);
+          CHECK_AND_ASSERT_MES(r, false, "generate_schnorr_sig (G) failed");
+          tx.proofs.push_back(std::move(pk_proof));
         }
         else
         {
@@ -483,6 +489,17 @@ namespace currency
           // but asset operations are not allowed
           CHECK_AND_ASSERT_MES(commitment_to_zero.is_zero(), false, "commitment_to_zero is nonzero (no confidential inputs and outputs)");
           CHECK_AND_ASSERT_MES(!has_asset_operation, false, "asset operation is not allowed (no confidential inputs and outputs)");
+
+#if defined(TESTNET) && (CURRENCY_FORMATION_VERSION != 103)
+#  error remove "if (tx.hardfork_id >= ZANO_HARDFORK_08)" below
+#endif
+          if (tx.hardfork_id >= ZANO_HARDFORK_08) // TODO: remove this condition once testnet is relaunched to make things clear, keeping the verification as is -- sowle
+          {
+            const zc_tx_pub_key_proof* p_pk_proof = get_type_in_variant_container<const zc_tx_pub_key_proof>(tx.proofs);
+            CHECK_AND_ASSERT_MES(p_pk_proof, false, "zc_tx_pub_key_proof is missing in tx proofs");
+            r = crypto::verify_schnorr_sig(crypto::hash_helper_t::h(CRYPTO_HDS_ZC_TX_PUB_KEY_PROOF, tx_id), tx_pub_key, p_pk_proof->ss);
+            CHECK_AND_ASSERT_MES(r, false, "verify_schnorr_sig (G) failed");
+          }
         }
         else
         {
@@ -1093,4 +1110,109 @@ namespace currency
 
     return true;
   }
+  //---------------------------------------------------------------------------------
+  bool get_transaction_full_hash_without_witness(const transaction& tx, crypto::hash& h)
+  {
+    transaction tx_local = tx;
+    tx_local.proofs_witness.clear();
+
+    std::stringstream ss;
+    static_assert(sizeof(CRYPTO_HDS_TX_PROOFS_WITNESS) == 32, "hash domain separation tag must be 32 bytes long (31 chars + \\0)");
+    ss.write(CRYPTO_HDS_TX_PROOFS_WITNESS, sizeof(CRYPTO_HDS_TX_PROOFS_WITNESS));
+
+    if (!t_serializable_object_to_stream(tx_local, ss))
+      return false;
+    
+    h = currency::get_blob_hash(ss.str());
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool generate_transacion_proofs_witness(transaction& tx, const tx_generation_context& ctx)
+  {
+    return generate_transacion_proofs_witness(tx, ctx.tx_key.sec, ctx.tx_key.pub);
+  }
+  //---------------------------------------------------------------------------------
+  bool generate_transacion_proofs_witness(transaction& tx, const crypto::secret_key& tx_secret_key, const crypto::public_key& tx_public_key)
+  {
+    if(tx.hardfork_id < ZANO_HARDFORK_08)
+    {
+      // skip earlier transactions, as they don't have proofs_witness field
+      return true;
+    }
+
+    crypto::hash h { };
+    if(!get_transaction_full_hash_without_witness(tx, h))
+    {
+      LOG_ERROR("Failed to get transaction full hash without witness");
+      return false;
+    }
+
+    tx.proofs_witness.resize(1);
+    bool r = false;
+    if (tx_public_key != currency::null_pkey)
+      r = crypto::generate_schnorr_sig(h, tx_public_key, tx_secret_key, tx.proofs_witness.back());
+    else
+      r = crypto::generate_schnorr_sig(h, tx_secret_key, tx.proofs_witness.back());
+    
+    if (!r)
+    {
+      LOG_ERROR("Failed to generate schnorr signature for proofs witness");
+      return false;
+    }
+
+    return true;
+  }
+  //---------------------------------------------------------------------------------
+  bool verify_transacion_proofs_witness(const transaction& tx)
+  {
+    if(tx.hardfork_id < ZANO_HARDFORK_08)
+    {
+      // skip earlier transactions, as they don't have proofs_witness field
+      return true;
+    }
+    crypto::hash h { };
+    if(!get_transaction_full_hash_without_witness(tx, h))
+    {
+      LOG_ERROR("Failed to get transaction full hash without witness");
+      return false;
+    }
+
+    if (tx.proofs_witness.size() != 1)
+    {
+      LOG_ERROR("[verify_transacion_proofs_witness]: proofs_witness size it wrong: " << tx.proofs_witness.size());
+      return false;
+    }
+    crypto::public_key tx_pub_key = get_tx_pub_key_from_extra(tx);
+    crypto::point_t tx_pub_key_pt = crypto::c_point_0;
+    if(!tx_pub_key_pt.from_public_key(tx_pub_key) || tx_pub_key_pt.is_zero() || !tx_pub_key_pt.is_in_main_subgroup())
+      return false;
+
+    if(!crypto::verify_schnorr_sig(h, tx_pub_key, tx.proofs_witness[0]))
+    {
+      LOG_ERROR("[verify_transacion_proofs_witness] Failed to verify sig");
+      return false;
+    }
+
+    return true;
+  }
+  //---------------------------------------------------------------
+  bool get_transaction_raw_hash(const transaction& tx, crypto::hash& h)
+  {
+    // Hash of the tx exactly as it is serialized: prefix, attachment, signatures, proofs and, since HF8, proofs_witness.
+    // The tx id (get_transaction_hash) covers the prefix only, so copies of one tx that differ in anything else
+    // have the same id and different raw hashes.
+    // It is always calculated from the object, never from a received blob: the same object gives the same value
+    // when the tx enters the pool and when it is taken back from a block.
+
+    h = null_hash;
+    blobdata blob;
+    if(!tx_to_blob(tx, blob))
+    {
+      LOG_ERROR("[get_transaction_raw_hash]: failed to serialize tx " << get_transaction_hash(tx));
+      return false;
+    }
+    get_blob_hash(blob, h);
+    return true;
+  }
+
 } // namespace currency

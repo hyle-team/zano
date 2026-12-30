@@ -66,6 +66,8 @@
 #define CURRENCY_COINBASE_BLOB_RESERVED_SIZE_HF6        8000
 #define CURRENCY_MAX_TRANSACTION_BLOB_SIZE              (CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE - CURRENCY_COINBASE_BLOB_RESERVED_SIZE*2) 
 #define CURRENCY_FREE_TX_MAX_BLOB_SIZE                  1024 // soft txpool-based limit for free-of-charge txs (such as BC_OFFERS_SERVICE_INSTRUCTION_DEL)
+#define CURRENCY_BLOCK_TEMPLATE_GW_TXS_SIZE_LIMIT       (CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE - CURRENCY_BLOCK_GRANTED_FULL_REWARD_ZONE / 5) // part of a block template (bytes) that txs with gateway inputs can take, they are selected first
+#define CURRENCY_MEMPOOL_GW_TX_MAX_BLOB_SIZE            CURRENCY_BLOCK_TEMPLATE_GW_TXS_SIZE_LIMIT // soft txpool-based limit for a tx with gateway inputs, must not be greater than CURRENCY_BLOCK_TEMPLATE_GW_TXS_SIZE_LIMIT
 #define CURRENCY_DISPLAY_DECIMAL_POINT                  12
 
 // COIN - number of smallest units in one coin
@@ -115,6 +117,7 @@
 #define BLOCKS_SYNCHRONIZING_DEFAULT_SIZE               2000000   //by default keep synchronizing packets not bigger then 2MB
 #define CURRENCY_PROTOCOL_MAX_BLOCKS_REQUEST_COUNT      500     
 #define CURRENCY_PROTOCOL_MAX_TXS_REQUEST_COUNT         500    
+#define CURRENCY_PROTOCOL_MAX_STALLED_CHAIN_ENTRIES     2
 #define TX_HASHES_IN_BLOCK_MAX_COUNT                    5000   // maximum number of tx hashes in a block
 #define CURRENCY_NOTIFY_REQUEST_CHAIN_MAX_BLOCKS_COUNT  100    // maximum number of blocks in a NOTIFY_REQUEST_CHAIN request           
 
@@ -158,7 +161,6 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 
 #define P2P_DEFAULT_CONNECTIONS_COUNT                   8
 #define P2P_DEFAULT_HANDSHAKE_INTERVAL                  60           //seconds
-#define P2P_DEFAULT_PACKET_MAX_SIZE                     50000000     //50000000 bytes maximum packet size
 #define P2P_DEFAULT_PEERS_IN_HANDSHAKE                  250
 #define P2P_DEFAULT_CONNECTION_TIMEOUT                  5000       //5 seconds
 #define P2P_DEFAULT_PING_CONNECTION_TIMEOUT             2000       //2 seconds
@@ -167,6 +169,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define P2P_DEFAULT_WHITELIST_CONNECTIONS_PERCENT       70
 #define P2P_FAILED_ADDR_FORGET_SECONDS                  (60*5)     //5 minutes
 #define P2P_FAILED_ADDR_CACHE_MAX_SIZE                  1000      //hard cap for m_conn_fails_cache size
+#define P2P_MAX_PENDING_BACK_PINGS                      64
 #define P2P_DEFAULT_MAX_INCOMING_CONNECTIONS_COUNT      200
 #define P2P_DEFAULT_MAX_CONNECTIONS_PER_IP              3          //allowed count of connections from single IP, including white list
 
@@ -222,15 +225,24 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define WALLET_PASSWORD_MIN_LENGTH                      8
 #define WALLET_PASSWORD_MAX_LENGTH                      256
 
+#ifndef TESTNET
+  #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist.json"
+  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "fcca69bf467b915607a6cd57dc8669ab61e242203c08d92207443d0c0b8ae207"
+#else
+  #define WALLET_ASSETS_WHITELIST_URL                   "https://api.zano.org/assets_whitelist_testnet.json"
+  #define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY "a00368850f5d0e1ec84f54120eca1fc63e2b2fb9c7bd89e242e499c6fbdd6fb1"
+#endif
+
 #define OFFER_MAXIMUM_LIFE_TIME                         (60*60*24*30)  // 30 days
 
 #define GUI_BLOCKS_DISPLAY_COUNT                        40
 #define GUI_DISPATCH_QUE_MAXSIZE                        100
 
 #define CURRENCY_GATEWAY_ADDRESS_REGISTRATION_FEE       ((uint64_t)100000000000000) // 100 Zano
-
+#define CURRENCY_GATEWAY_ADDRESS_NONCE_STARTER          1
+#define CURRENCY_GATEWAY_NONCE_MAX_GAP                  16
+#define CURRENCY_GATEWAY_NONCE_FEE_WINDOW               TX_DEFAULT_FEE
 #define ALLOW_DEBUG_COMMANDS
-
 
 
 #define CURRENCY_NAME_ABR                               "ZANO"
@@ -257,7 +269,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 
 #define ALIAS_NAME_MAX_LEN                              255
 #define ALIAS_VALID_CHARS                               "0123456789abcdefghijklmnopqrstuvwxyz-."
-#define ALIAS_COMMENT_MAX_SIZE_BYTES                    400
+#define ALIAS_COMMENT_MAX_SIZE_BYTES                    512
 
 #define CURRENCY_CORE_INSTANCE_LOCK_FILE                "lock.lck"
 
@@ -300,7 +312,7 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define BC_OFFERS_CURRENCY_MARKET_FILENAME              "market.bin"
 
 
-#define WALLET_FILE_SERIALIZATION_VERSION               172
+#define WALLET_FILE_SERIALIZATION_VERSION               173
 #define WALLET_FILE_LAST_SUPPORTED_VERSION              172
 
 #define CURRENT_MEMPOOL_ARCHIVE_VER                     (CURRENCY_FORMATION_VERSION+31)
@@ -327,6 +339,10 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 
 #define ZANO_HARDFORK_07_AFTER_HEIGHT                   3833000
 #define ZANO_HARDFORK_07_MIN_BUILD_VER                  600
+
+
+
+
 #else
 // Testnet
 #define ZANO_HARDFORK_01_AFTER_HEIGHT                   0
@@ -345,6 +361,8 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define ZANO_HARDFORK_07_AFTER_HEIGHT                   500000
 #define ZANO_HARDFORK_07_MIN_BUILD_VER                  600
 
+#  define ZANO_HARDFORK_BOOSTER_UNAWARE_MAX_HEIGHT 5000000000
+
 #endif
 
 
@@ -356,9 +374,35 @@ static_assert(CURRENCY_FORMATION_VERSION == 103);
 #define ZANO_HARDFORK_05                                5
 #define ZANO_HARDFORK_06                                6
 #define ZANO_HARDFORK_07                                7
-#define ZANO_HARDFORKS_TOTAL                            8
+#define ZANO_HARDFORK_08                                8
+#define ZANO_HARDFORKS_TOTAL                            9
 
-#define ZANO_ACTIVE_HARDFORKS_TOTAL                     8
+#define ZANO_ACTIVE_HARDFORKS_TOTAL                     8         // last scheduled (with real height) hardfork id + 1; startup truncates a chain not compliant with it
+
+
+//CHANGE THIS WHEN READY TO DEPLOY NEW HF
+#ifndef TESTNET
+// this macro defines the height of the last block that can be truncated to when loading from booster-unaware build
+#  define ZANO_HARDFORK_BOOSTER_UNAWARE_MAX_HEIGHT 5000000000  // the height of the last block that can be truncated to when loading from booster-unaware build
+
+// this macro defines the last supported hardfork id (i.e., the last hardfork that can be loaded from booster-unaware build)
+// for example, if wallet got latest hard fork info from daemon with demanding to boost hf to newer version, 
+// wallet should be aware of which hardforks are supported and which are not, and if the daemon is running newer 
+// hardfork than wallet supports, wallet should refuse to connect to continue sync with this daemon 
+#  define ZANO_LAST_SUPPORTED_HARDFORK_ID 7
+
+#else
+#  define ZANO_LAST_SUPPORTED_HARDFORK_ID 7
+#  define ZANO_HARDFORK_BOOSTER_UNAWARE_MAX_HEIGHT 5000000000  // the height of the last block that can be truncated to when loading from booster-unaware build
+#endif
+
+
+static_assert(ZANO_LAST_SUPPORTED_HARDFORK_ID < ZANO_HARDFORKS_TOTAL, "The last supported hardfork must be known to this build");
+static_assert(ZANO_LAST_SUPPORTED_HARDFORK_ID + 1 >= ZANO_ACTIVE_HARDFORKS_TOTAL, "Every hardfork scheduled at a real height must be supported");
+
+
+
+
 
 
 static_assert(CURRENCY_MINER_TX_MAX_OUTS <= CURRENCY_TX_MAX_ALLOWED_OUTS, "Miner tx must obey normal tx max outs limit");
@@ -366,12 +410,3 @@ static_assert(PREMINE_AMOUNT / WALLET_MAX_ALLOWED_OUTPUT_AMOUNT < CURRENCY_MINER
 static_assert(WALLET_KDF_ROMIX_N_LOG2 <= WALLET_KDF_ROMIX_N_LOG2_MAX, "Default wallet KDF cost must fit the wallet-file load policy");
 
 #define CURRENCY_RELAY_TXS_MAX_COUNT                    5
-
-#ifndef TESTNET
-  #define WALLET_ASSETS_WHITELIST_URL                     "https://api.zano.org/assets_whitelist.json"
-#else
-  #define WALLET_ASSETS_WHITELIST_URL                     "https://api.zano.org/assets_whitelist_testnet.json"
-#endif
-
-
-#define WALLET_ASSETS_WHITELIST_VALIDATION_PUBLIC_KEY   "" //TODO@#@

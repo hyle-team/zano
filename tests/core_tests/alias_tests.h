@@ -7,6 +7,7 @@
 #pragma once 
 #include "chaingen.h"
 #include "wallet_tests_basic.h"
+#include "checkpoints_tests.h"
 
 struct gen_alias_tests : public wallet_test
 {
@@ -34,6 +35,7 @@ struct gen_alias_strange_data : gen_alias_tests
   gen_alias_strange_data();
   bool generate(std::vector<test_event_entry>& events) const;
   bool check_alias_changed(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+  bool check_alias_entry_limits(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
 
 private:
   currency::account_base m_alice;
@@ -181,4 +183,42 @@ struct gen_alias_default_alias_info_update : gen_alias_tests
 
 private:
   mutable currency::account_public_address m_alice_addr;
+};
+
+//
+// HF8 alias operation proof tests
+//
+
+struct gen_alias_hf8_test_base : gen_alias_tests
+{
+  gen_alias_hf8_test_base();
+  bool configure_core(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+  bool check_alias_entry(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+  bool check_alias_absent(currency::core& c, size_t ev_index, const std::vector<test_event_entry>& events);
+};
+
+struct gen_alias_update_replay : gen_alias_hf8_test_base
+{
+  bool generate(std::vector<test_event_entry>& events) const;
+};
+
+struct gen_alias_invalid_operation_proof : gen_alias_hf8_test_base
+{
+  bool generate(std::vector<test_event_entry>& events) const;
+};
+
+struct gen_alias_hf8_signature_switch : gen_alias_hf8_test_base
+{
+  gen_alias_hf8_signature_switch();
+  bool generate(std::vector<test_event_entry>& events) const;
+};
+
+struct gen_alias_hf8_entry_restrictions : gen_alias_hf8_test_base
+{
+  bool generate(std::vector<test_event_entry>& events) const;
+};
+
+struct gen_alias_and_checkpoints : gen_alias_hf8_test_base, checkpoints_test
+{
+  bool generate(std::vector<test_event_entry>& events) const;
 };

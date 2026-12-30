@@ -60,6 +60,7 @@ namespace currency
     crypto::public_key asset_id = currency::native_coin_asset_id; //asset id (not blinded, not premultiplied by 1/8) TODO @#@# consider changing to crypto::point_t
     
     currency::gateway_address_id_type gateway_origin = {}; // for gateway transfers, the source gateway address id
+    uint64_t nonce                                   = 0;  // for gateway transfers, the source gateway address nonce
 
 
     bool is_multisig() const    { return ms_sigs_count > 0; }
@@ -374,6 +375,11 @@ namespace currency
   std::string transform_tx_to_str(const transaction& tx);
   transaction transform_str_to_tx(const std::string& tx_str);
   bool check_single_tx_range_proofs(const transaction& tx, const crypto::hash& tx_id);
+
+  bool generate_transacion_proofs_witness(transaction& tx, const tx_generation_context& ctx);
+  bool generate_transacion_proofs_witness(transaction& tx, const crypto::secret_key& tx_secret_key, const crypto::public_key& tx_public_key = currency::null_pkey);
+  bool verify_transacion_proofs_witness(const transaction& tx);
+  bool get_transaction_raw_hash(const transaction& tx, crypto::hash& h);
 
 
 } // namespace currency

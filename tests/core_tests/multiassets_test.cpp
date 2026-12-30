@@ -20,6 +20,20 @@ using namespace currency;
 #define  AMOUNT_TO_TRANSFER_MULTIASSETS_BASIC (TESTS_DEFAULT_FEE)
 #define  AMOUNT_ASSETS_TO_TRANSFER_MULTIASSETS_BASIC  500000000000000000
 
+template<typename F>
+static bool rejects_invalid_asset_owner(const F& action)
+{
+  try
+  {
+    action();
+  }
+  catch (const tools::error::wallet_common_error& e)
+  {
+    return std::string(e.what()).find("Invalid asset owner public key") != std::string::npos;
+  }
+  return false;
+}
+
 uint64_t multiassets_basic_test::ts_starter = 0;
 multiassets_basic_test::multiassets_basic_test()
 {
@@ -80,6 +94,8 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
 
   currency::transaction tx = AUTO_VAL_INIT(tx);
   crypto::public_key asset_id = currency::null_pkey;
+  // An off-curve native owner is replaced with the wallet's spend key when no ETH owner is supplied
+  adb.owner = crypto::parse_tpod_from_hex_string<crypto::public_key>("02b056c3eba674f2dcd0e3b7679d1ba29e7745a41b84a0d731cdfd6805539bda");
   miner_wlt->deploy_new_asset(adb, destinations, tx, asset_id);
   LOG_PRINT_L0("Deployed new asset: " << asset_id << ", tx_id: " << currency::get_transaction_hash(tx));
 
@@ -131,8 +147,20 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
   */
   r = c.get_blockchain_storage().get_asset_info(asset_id, asset_info);
   CHECK_AND_ASSERT_MES(r, false, "Failed to get_asset_info");
+  CHECK_AND_ASSERT_EQ(asset_info.owner, miner_wlt->get_account().get_public_address().spend_public_key);
 
   CHECK_AND_ASSERT_MES(asset_info.current_supply == AMOUNT_ASSETS_TO_TRANSFER_MULTIASSETS_BASIC*2, false, "Failed to find needed asset in result balances");
+
+  const crypto::public_key identity_owner = crypto::c_point_0.to_public_key();
+  for (const crypto::public_key& owner : {null_pkey, identity_owner})
+  {
+    asset_descriptor_base invalid_adb = asset_info;
+    invalid_adb.owner = owner;
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->update_asset(asset_id, invalid_adb, tx); }),
+      false, "Asset update accepted an invalid native owner key: " << owner);
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->transfer_asset_ownership(asset_id, owner, tx); }),
+      false, "Asset ownership transfer accepted an invalid native owner key: " << owner);
+  }
 
   //test update function
   asset_info.meta_info = "{\"some\": \"info\"}";
@@ -178,7 +206,7 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
 
   //------------------- tests that trying to break stuff  -------------------
   //tests that trying to break stuff
-  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_DEBUG_EVENT<wde_construct_tx_after_asset_ownership_proof_generated>([&](const wde_construct_tx_after_asset_ownership_proof_generated& o)
+  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_EVENT<wde_construct_tx_after_asset_ownership_proof_generated>([&](const wde_construct_tx_after_asset_ownership_proof_generated& o)
   {
     //crypto::signature s = currency::null_sig;
     o.pownership_proof->gss = crypto::generic_schnorr_sig_s{};
@@ -314,7 +342,7 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
 
 
   // check emit_asset() with modified 'current_supply'
-  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_DEBUG_EVENT<wde_construct_tx_handle_asset_descriptor_operation_before_seal>([&](const wde_construct_tx_handle_asset_descriptor_operation_before_seal& o)
+  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_EVENT<wde_construct_tx_handle_asset_descriptor_operation_before_seal>([&](const wde_construct_tx_handle_asset_descriptor_operation_before_seal& o)
   {
     if(o.pado->version < ASSET_DESCRIPTOR_OPERATION_HF5_VER)
     {
@@ -354,7 +382,7 @@ bool multiassets_basic_test::c1(currency::core& c, size_t ev_index, const std::v
   //test burn that burns more than tx has
   miner_wlt->get_debug_events_dispatcher().UNSUBSCRIBE_ALL();
 
-  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_DEBUG_EVENT<wde_construct_tx_handle_asset_descriptor_operation_before_burn>([&](const wde_construct_tx_handle_asset_descriptor_operation_before_burn& o)
+  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_EVENT<wde_construct_tx_handle_asset_descriptor_operation_before_burn>([&](const wde_construct_tx_handle_asset_descriptor_operation_before_burn& o)
   {
     if (o.pado->version < ASSET_DESCRIPTOR_OPERATION_HF5_VER)
     {
@@ -483,7 +511,7 @@ bool asset_registration_and_bad_amount_commitment::c1(currency::core& c, size_t 
   // corrupt the register op's amount commitment after it's computed but before the g-proof is signed,
   // so the tx is well-formed and every other proof is consistent -- only the commitment is wrong
   bad_amount_commitment_kind kind = bac_wrong_asset_id;
-  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_DEBUG_EVENT<wde_construct_tx_handle_asset_descriptor_operation>([&](const wde_construct_tx_handle_asset_descriptor_operation& o)
+  miner_wlt->get_debug_events_dispatcher().SUBSCIRBE_EVENT<wde_construct_tx_handle_asset_descriptor_operation>([&](const wde_construct_tx_handle_asset_descriptor_operation& o)
   {
     if(o.pado->operation_type != ASSET_DESCRIPTOR_OPERATION_REGISTER)
       return;
@@ -1574,6 +1602,20 @@ bool eth_signed_asset_basics::c1(currency::core& c, size_t ev_index, const std::
   std::vector<tx_destination_entry> destinations{tx_destination_entry{initial_emit_amount, m_accounts[ALICE_ACC_IDX].get_public_address(), null_pkey}};
   finalized_tx ft{};
   crypto::public_key asset_id = currency::null_pkey;
+  crypto::eth_public_key malformed_eth_owner = eth_pk;
+  malformed_eth_owner.data[0] = 0;
+  const crypto::eth_public_key invalid_eth_owners[] = {crypto::eth_public_key{}, malformed_eth_owner};
+  asset_descriptor_base invalid_adb = adb;
+  for (const crypto::eth_public_key& owner : invalid_eth_owners)
+  {
+    invalid_adb.owner_eth_pub_key = owner;
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->deploy_new_asset(invalid_adb, destinations, ft, asset_id); }),
+      false, "Asset deployment accepted an invalid ETH owner key: " << owner);
+  }
+  invalid_adb = adb;
+  invalid_adb.owner = miner_wlt->get_account().get_public_address().spend_public_key;
+  CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->deploy_new_asset(invalid_adb, destinations, ft, asset_id); }),
+    false, "Asset deployment accepted both native and ETH owner keys");
   miner_wlt->deploy_new_asset(adb, destinations, ft, asset_id);
 
   LOG_PRINT_L0("Deployed new asset: " << asset_id << ", tx_id: " << ft.tx_id);
@@ -1653,6 +1695,19 @@ bool eth_signed_asset_basics::c1(currency::core& c, size_t ev_index, const std::
   // make sure the current supply of the asset did change accordingly
   CHECK_AND_ASSERT_EQ(adb_recent.current_supply, total_amount_expected);
 
+  invalid_adb = adb_recent;
+  for (const crypto::eth_public_key& owner : invalid_eth_owners)
+  {
+    invalid_adb.owner_eth_pub_key = owner;
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->update_asset(asset_id, invalid_adb, ft); }),
+      false, "Asset update accepted an invalid ETH owner key: " << owner);
+    CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->transfer_asset_ownership(asset_id, owner, ft); }),
+      false, "Asset ownership transfer accepted an invalid ETH owner key: " << owner);
+  }
+  invalid_adb = adb_recent;
+  invalid_adb.owner = miner_wlt->get_account().get_public_address().spend_public_key;
+  CHECK_AND_ASSERT_MES(rejects_invalid_asset_owner([&] { miner_wlt->update_asset(asset_id, invalid_adb, ft); }),
+    false, "Asset update accepted both native and ETH owner keys");
 
   //
   // ownership transfer (to another ETH key)
@@ -3101,6 +3156,38 @@ bool asset_operations_and_chain_switching::c2(currency::core& c, size_t ev_index
 
   // make sure the update operation was successfull
   CHECK_AND_ASSERT_EQ(adb.meta_info, std::string("where is they?"));
+
+  using assets_rpc = COMMAND_RPC_GET_ASSETS_LIST;
+  assets_rpc::request req{};
+  req.count = 0;
+  assets_rpc::response zero_count_page{};
+  CHECK_AND_ASSERT_MES(invoke_text_json_for_core(c, "get_assets_list", req, zero_count_page), false, "Zero-count asset page request failed");
+  CHECK_AND_ASSERT_EQ(zero_count_page.status, API_RETURN_CODE_BAD_ARG);
+
+  req.count = 1;
+  assets_rpc::response first_page{};
+  CHECK_AND_ASSERT_MES(invoke_text_json_for_core(c, "get_assets_list", req, first_page), false, "First asset page request failed");
+  CHECK_AND_ASSERT_EQ(first_page.status, API_RETURN_CODE_OK);
+  CHECK_AND_ASSERT_EQ(first_page.assets.size(), size_t{1});
+
+  req.offset = 1;
+  assets_rpc::response offset_page{};
+  CHECK_AND_ASSERT_MES(invoke_text_json_for_core(c, "get_assets_list", req, offset_page), false, "Offset asset page request failed");
+  CHECK_AND_ASSERT_EQ(offset_page.status, API_RETURN_CODE_OK);
+  CHECK_AND_ASSERT_EQ(offset_page.assets.size(), size_t{1});
+
+  req.offset = 0;
+  req.after_asset_id = first_page.assets.front().asset_id;
+  assets_rpc::response cursor_page{};
+  CHECK_AND_ASSERT_MES(invoke_text_json_for_core(c, "get_assets_list", req, cursor_page), false, "Cursor asset page request failed");
+  CHECK_AND_ASSERT_MES(epee::serialization::store_t_to_json(cursor_page) == epee::serialization::store_t_to_json(offset_page),
+    false, "The cursor page should match the offset page");
+
+  req.after_asset_id = offset_page.assets.front().asset_id;
+  assets_rpc::response last_page{};
+  CHECK_AND_ASSERT_MES(invoke_text_json_for_core(c, "get_assets_list", req, last_page), false, "Asset page request after the last asset failed");
+  CHECK_AND_ASSERT_EQ(last_page.status, API_RETURN_CODE_NOT_FOUND);
+  CHECK_AND_ASSERT_MES(last_page.assets.empty(), false, "The page after the last asset should be empty");
 
   return true;
 }
